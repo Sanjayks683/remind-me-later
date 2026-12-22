@@ -1,4 +1,10 @@
-import type { MoveId, Run, Setup } from "./types";
+import {
+  isGoDarkEnabled,
+  isMoveSimEnabled,
+  type MoveId,
+  type Run,
+  type Setup,
+} from "./types";
 
 export const MOVE_BASE_SECONDS: Record<MoveId, number> = {
   read_messages: 4,
@@ -61,7 +67,7 @@ export function getLegalMoves(run: Run, setup: Setup): MoveId[] {
     moves.push("shop_card");
   }
 
-  if (!run.phoneLocked && run.online && !run.darkUsed) {
+  if (!run.phoneLocked && run.online && !run.darkUsed && isGoDarkEnabled(run.mode, run.night)) {
     moves.push("go_dark");
   }
 
@@ -69,7 +75,12 @@ export function getLegalMoves(run: Run, setup: Setup): MoveId[] {
     moves.push("come_online");
   }
 
-  if (run.phoneLocked && run.sim === "working" && !setup.simPin) {
+  if (
+    run.phoneLocked &&
+    run.sim === "working" &&
+    !setup.simPin &&
+    isMoveSimEnabled(run.mode, run.night)
+  ) {
     moves.push("move_sim");
   }
 
@@ -78,10 +89,9 @@ export function getLegalMoves(run: Run, setup: Setup): MoveId[] {
 
 export function getMoveDuration(move: MoveId, run: Run): number {
   const base = MOVE_BASE_SECONDS[move];
-  if (run.email === "his" && move !== "go_dark" && move !== "come_online") {
-    return base * 0.8;
-  }
-  return base;
+  const emailFactor = run.email === "his" && move !== "go_dark" && move !== "come_online" ? 0.8 : 1.0;
+  const speed = run.thiefSpeed > 0 ? run.thiefSpeed : 1.0;
+  return (base * emailFactor) / speed;
 }
 
 export function canContinueMove(move: MoveId, run: Run, setup: Setup): boolean {

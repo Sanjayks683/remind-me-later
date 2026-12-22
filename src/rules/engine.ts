@@ -9,6 +9,8 @@ import {
   STARTING_BALANCE,
   STARTING_BATTERY,
   TELEGRAPH_SECONDS,
+  getModeSpeed,
+  isEyeEnabled,
   type ActionablePlaceId,
   type BusItem,
   type DecisionRequestPayload,
@@ -26,6 +28,8 @@ const RECHARGE_POOL = [199, 239, 299, 349, 399, 449, 599];
 export type CreateRunOptions = {
   seed: number;
   mode: ModeId;
+  night?: number;
+  streak?: number;
   rechargeAmount?: number;
   item?: BusItem;
   prompts?: Partial<Record<SettingKey, PromptDecision>>;
@@ -63,9 +67,17 @@ export function createRun(options: CreateRunOptions): Run {
   const rng = mulberry32(options.seed ^ 0x7a12f345);
   const lunchStart = 28 + Math.floor(rng() * 18);
 
+  const night =
+    options.mode === "seven_nights"
+      ? Math.max(1, Math.min(7, Math.floor(options.night ?? 1)))
+      : 1;
+  const thiefSpeed = getModeSpeed(options.mode, night, options.streak ?? 0);
+
   return {
     seed: options.seed,
     mode: options.mode,
+    night,
+    thiefSpeed,
     rushEvent,
     time: 0,
     battery: STARTING_BATTERY,
@@ -125,6 +137,8 @@ export function buildDecisionPayload(
 ): DecisionRequestPayload {
   return {
     mode: run.mode,
+    night: run.night,
+    thiefSpeed: run.thiefSpeed,
     battery: Number(run.battery.toFixed(1)),
     online: run.online,
     phoneLocked: run.phoneLocked,
@@ -174,17 +188,20 @@ export function beginTelegraph(run: Run, setup: Setup, decision: ThiefDecision):
   }
 
   const unvisited = getUnvisitedPlaces(run);
+  const eyeActive = isEyeEnabled(run.mode, run.night);
   const ownerPrediction =
-    decision.ownerNext && unvisited.includes(decision.ownerNext)
+    eyeActive && decision.ownerNext && unvisited.includes(decision.ownerNext)
       ? decision.ownerNext
-      : unvisited[0] ?? null;
+      : eyeActive
+        ? unvisited[0] ?? null
+        : null;
 
   run.thiefPhase = "telegraph";
   run.telegraphRemaining = TELEGRAPH_SECONDS;
   run.activeMove = chosen;
   run.moveProbabilities = filteredProbs;
   run.ownerPrediction = ownerPrediction;
-  run.ownerProbabilities = decision.ownerProbabilities ?? {};
+  run.ownerProbabilities = eyeActive ? decision.ownerProbabilities ?? {} : {};
   run.activePredictionResolved = false;
 }
 

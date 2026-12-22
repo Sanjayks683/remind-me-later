@@ -1,4 +1,29 @@
-export type ModeId = "tonight" | "he_remembers" | "rush_hour";
+export type ModeId = "seven_nights" | "he_remembers" | "rush_hour";
+
+export const SEVEN_NIGHT_SPEEDS = [1.0, 1.0, 1.15, 1.3, 1.5, 1.75, 2.0] as const;
+
+export function getNightSpeed(night: number): number {
+  const idx = Math.max(0, Math.min(SEVEN_NIGHT_SPEEDS.length - 1, Math.floor(night) - 1));
+  return SEVEN_NIGHT_SPEEDS[idx];
+}
+
+export function getModeSpeed(mode: ModeId, night: number, streak = 0): number {
+  if (mode === "seven_nights") return getNightSpeed(night);
+  if (mode === "he_remembers") return Number((1.0 + Math.min(8, Math.max(0, streak)) * 0.15).toFixed(2));
+  return 1.25;
+}
+
+export function isEyeEnabled(mode: ModeId, night: number): boolean {
+  return mode !== "seven_nights" || night >= 2;
+}
+
+export function isGoDarkEnabled(mode: ModeId, night: number): boolean {
+  return mode !== "seven_nights" || night >= 3;
+}
+
+export function isMoveSimEnabled(mode: ModeId, night: number): boolean {
+  return mode !== "seven_nights" || night >= 4;
+}
 
 export type PlaceId =
   | "bus_stop"
@@ -104,6 +129,8 @@ export type ThiefDecision = {
 export type Run = {
   seed: number;
   mode: ModeId;
+  night: number;
+  thiefSpeed: number;
   rushEvent: RushEvent;
   time: number;
   battery: number;
@@ -152,6 +179,8 @@ export type Run = {
 
 export type DecisionRequestPayload = {
   mode: ModeId;
+  night: number;
+  thiefSpeed: number;
   battery: number;
   online: boolean;
   phoneLocked: boolean;

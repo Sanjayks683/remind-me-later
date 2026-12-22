@@ -25,9 +25,10 @@ function simulateBotRun(
   setup: Setup,
   order: ActionablePlaceId[],
   firstTimer: boolean,
+  night = 4,
 ) {
   const rng = mulberry32(seed);
-  const run = createRun({ seed, mode: "tonight" });
+  const run = createRun({ seed, mode: "seven_nights", night });
   let currentPlace: ActionablePlaceId | "bus_stop" = "bus_stop";
   let targetIdx = 0;
   let travelRemaining = 0;
@@ -121,7 +122,7 @@ describe("game rules invariants", () => {
 
   it("never lets a lock request succeed after the SIM is blocked", () => {
     const setup: Setup = { theftProtection: true, simPin: false, paperCodes: true };
-    const run = createRun({ seed: 42, mode: "tonight" });
+    const run = createRun({ seed: 42, mode: "seven_nights", night: 4 });
     const simResult = performPlaceAction(run, setup, "sim_shop");
     expect(simResult.ok).toBe(true);
     expect(run.sim).toBe("blocked");
@@ -133,7 +134,7 @@ describe("game rules invariants", () => {
 
   it("applies a waiting lock the moment the thief comes back online", () => {
     const setup: Setup = { theftProtection: true, simPin: true, paperCodes: true };
-    const run = createRun({ seed: 99, mode: "tonight" });
+    const run = createRun({ seed: 99, mode: "seven_nights", night: 3 });
     applyMove(run, setup, "go_dark");
     expect(run.online).toBe(false);
 
@@ -182,6 +183,58 @@ describe("game rules invariants", () => {
 
     expect(panicFirstTimer).toBeLessThan(0.2);
     expect(lockFirstProtected - simFirstProtected).toBeGreaterThanOrEqual(0.4);
+  });
+
+  it("gates mechanics by night and scales thief speed across Seven Nights", () => {
+    const setup: Setup = { theftProtection: true, simPin: false, paperCodes: true };
+
+    const n1 = createRun({ seed: 10, mode: "seven_nights", night: 1 });
+    expect(getLegalMoves(n1, setup)).not.toContain("go_dark");
+    beginTelegraph(n1, setup, {
+      nextMove: "read_messages",
+      moveProbabilities: { read_messages: 1 },
+      ownerNext: "tea_stall",
+      ownerProbabilities: { tea_stall: 1 },
+      confidence: 1,
+      source: "local",
+      latencyMs: 0,
+    });
+    expect(n1.ownerPrediction).toBeNull();
+    n1.phoneLocked = true;
+    expect(getLegalMoves(n1, setup)).not.toContain("move_sim");
+
+    const n2 = createRun({ seed: 10, mode: "seven_nights", night: 2 });
+    beginTelegraph(n2, setup, {
+      nextMove: "read_messages",
+      moveProbabilities: { read_messages: 1 },
+      ownerNext: "tea_stall",
+      ownerProbabilities: { tea_stall: 1 },
+      confidence: 1,
+      source: "local",
+      latencyMs: 0,
+    });
+    expect(n2.ownerPrediction).toBe("tea_stall");
+    expect(getLegalMoves(n2, setup)).not.toContain("go_dark");
+
+    const n3 = createRun({ seed: 10, mode: "seven_nights", night: 3 });
+    expect(getLegalMoves(n3, setup)).toContain("go_dark");
+    n3.phoneLocked = true;
+    expect(getLegalMoves(n3, setup)).not.toContain("move_sim");
+
+    const n4 = createRun({ seed: 10, mode: "seven_nights", night: 4 });
+    n4.phoneLocked = true;
+    expect(getLegalMoves(n4, setup)).toContain("move_sim");
+
+    const nightWinRate = (night: number) => {
+      let wins = 0;
+      for (let i = 0; i < 200; i += 1) {
+        const run = simulateBotRun(30000 + i, setup, ["tea_stall", "sim_shop", "bank"], false, night);
+        if (run.money >= STARTING_MONEY_WIN_THRESHOLD) wins += 1;
+      }
+      return wins / 200;
+    };
+
+    expect(nightWinRate(2)).toBeGreaterThan(nightWinRate(7));
   });
 
   it("finishes a full run completely offline with local thief fallback", () => {
