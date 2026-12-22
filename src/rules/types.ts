@@ -1,6 +1,6 @@
 export type ModeId = "seven_nights" | "he_remembers" | "rush_hour";
 
-export const SEVEN_NIGHT_SPEEDS = [1.0, 1.15, 1.35, 1.55, 1.8, 2.05, 2.35] as const;
+export const SEVEN_NIGHT_SPEEDS = [1.0, 1.15, 1.4, 1.7, 2.05, 2.45, 2.9] as const;
 
 export function getNightSpeed(night: number): number {
   const idx = Math.max(0, Math.min(SEVEN_NIGHT_SPEEDS.length - 1, Math.floor(night) - 1));
@@ -239,7 +239,9 @@ export const STARTING_BALANCE = 48000;
 export const STARTING_BATTERY = 24;
 export const PLAYER_SPEED_TILES = 4.5;
 export const MAX_RUN_SECONDS = 200;
-export const TELEGRAPH_SECONDS = 2.0;
+export const TELEGRAPH_SECONDS = 3.0;
+/** Below 1 the thief works more slowly, which gives a first-time player room to read and run. */
+export const THIEF_PACE = 0.72;
 export const HELPLINE_WINDOW_SECONDS = 20;
 export const CODE_TRAP_SPEEDUP_SECONDS = 4;
 /** Google lets an owner lock a phone remotely twice in 24 hours. */

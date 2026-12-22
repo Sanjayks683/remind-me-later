@@ -225,10 +225,11 @@ describe("game rules invariants", () => {
     n4.phoneLocked = true;
     expect(getLegalMoves(n4, setup)).toContain("move_sim");
 
+    // A route with a detour, because the best route can win every night when played perfectly.
     const nightWinRate = (night: number) => {
       let wins = 0;
       for (let i = 0; i < 200; i += 1) {
-        const run = simulateBotRun(30000 + i, setup, ["tea_stall", "sim_shop", "bank"], false, night);
+        const run = simulateBotRun(30000 + i, setup, ["home", "sim_shop", "tea_stall", "bank"], false, night);
         if (run.money >= STARTING_MONEY_WIN_THRESHOLD) wins += 1;
       }
       return wins / 200;

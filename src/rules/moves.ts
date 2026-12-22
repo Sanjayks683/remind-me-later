@@ -1,5 +1,6 @@
 import {
   MAX_REMOTE_LOCKS,
+  THIEF_PACE,
   isGoDarkEnabled,
   isMoveSimEnabled,
   type MoveId,
@@ -106,7 +107,7 @@ export function getMoveDuration(move: MoveId, run: Run): number {
   const base = move === "guess_pin" && run.sim === "moved" ? 4 : MOVE_BASE_SECONDS[move];
   const emailFactor = run.email === "his" && move !== "go_dark" && move !== "come_online" && move !== "guess_pin" ? 0.8 : 1.0;
   const speed = run.thiefSpeed > 0 ? run.thiefSpeed : 1.0;
-  return (base * emailFactor) / speed;
+  return (base * emailFactor) / (speed * THIEF_PACE);
 }
 
 export function canContinueMove(move: MoveId, run: Run, setup: Setup): boolean {
