@@ -1,0 +1,30 @@
+export const PALETTE = {
+  street: "#10263A",
+  streetDeep: "#0B1B29",
+  road: "#162F46",
+  roadEdge: "#274762",
+  alley: "#0C1C2B",
+  sidewalk: "#1A3752",
+  buildingRoof: "#13293E",
+  buildingWall: "#1D3B56",
+  buildingDark: "#0A1520",
+  signYellow: "#F2B705",
+  signDark: "#24313D",
+  oxideLight: "#8A1C12",
+  oxideStreet: "#FF9A85",
+  safeGreen: "#1E6B4A",
+  safeGlow: "#36A874",
+  white: "#FFFFFF",
+  ink: "#1D1A16",
+  quietBlue: "#9FB3C2",
+  warmLamp: "rgba(242, 183, 5, 0.16)",
+  autoBody: "#D9A404",
+  busBody: "#B84A39",
+  dogCoat: "#C28E5C",
+} as const;
+
+export const FONTS = {
+  sign: '"Yatra One", Georgia, serif',
+  ui: '"Mukta", system-ui, sans-serif',
+  mono: '"IBM Plex Mono", ui-monospace, monospace',
+} as const;
