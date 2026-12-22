@@ -104,6 +104,7 @@ export function createRun(options: CreateRunOptions): Run {
     transfers: [],
     simCounters: counters,
     simRechargeIndex: correctIndex,
+    simWrongCooldownUntil: 0,
     rechargeAmount,
     item: options.item ?? "curry leaves",
     thiefPhase: "idle",
@@ -218,8 +219,8 @@ export function finishRun(run: Run, reason: "locked_out" | "battery_dead"): void
     kind: "run_ended",
     detail:
       reason === "locked_out"
-        ? "Locked out. He ran out of moves."
-        : "His battery died. The race is over.",
+        ? "Locked out. He's left with a torch and a calculator."
+        : "His battery died. So did your evening.",
   });
 }
 
@@ -396,7 +397,7 @@ export function performPlaceAction(
         return { ok: true, message: "Your phone is already locked.", prediction };
       }
       if (run.sim === "blocked") {
-        const msg = "SIM is already blocked. Remote Lock needs a working SIM.";
+        const msg = "Remote Lock needs a working SIM. You just blocked yours.";
         run.log.push({ time: run.time, kind: "player_lock_failed", place, detail: msg });
         return { ok: false, message: msg, prediction };
       }
@@ -407,7 +408,7 @@ export function performPlaceAction(
       }
       if (!run.online) {
         run.lockWaiting = true;
-        const msg = "Lock request sent. It will lock the instant he reconnects.";
+        const msg = "He's gone offline. It will lock when he comes back.";
         run.log.push({ time: run.time, kind: "player_lock_waiting", place, detail: msg });
         return { ok: true, message: msg, prediction };
       }
@@ -416,17 +417,24 @@ export function performPlaceAction(
         time: run.time,
         kind: "player_lock",
         place,
-        detail: "Phone locked from the tea stall.",
+        detail: "Locked. He can see the screen but not open it.",
       });
       if (getLegalMoves(run, setup).length === 0) {
         finishRun(run, "locked_out");
       }
-      return { ok: true, message: "Phone locked.", prediction };
+      return { ok: true, message: "Locked. He can see the screen but not open it.", prediction };
     }
 
     case "sim_shop": {
       if (run.sim === "blocked") {
         return { ok: true, message: "Your SIM is already blocked.", prediction };
+      }
+      if (run.time < run.simWrongCooldownUntil) {
+        return {
+          ok: false,
+          message: "Shutter down for a moment. Back of the queue.",
+          prediction,
+        };
       }
       if (
         run.simLunchWindow &&
@@ -443,7 +451,8 @@ export function performPlaceAction(
         option?.queueIndex !== undefined &&
         option.queueIndex !== run.simRechargeIndex
       ) {
-        const msg = `Wrong counter. Your last recharge was ₹${run.rechargeAmount}.`;
+        run.simWrongCooldownUntil = run.time + 6;
+        const msg = "That's not your last recharge. Back of the queue.";
         run.log.push({
           time: run.time,
           kind: "player_sim_wrong_queue",
@@ -458,34 +467,34 @@ export function performPlaceAction(
         time: run.time,
         kind: "player_sim_blocked",
         place,
-        detail: "SIM blocked. Codes can no longer reach him.",
+        detail: "SIM blocked. Codes stop here.",
       });
       if (getLegalMoves(run, setup).length === 0) {
         finishRun(run, "locked_out");
       }
-      return { ok: true, message: "SIM blocked. No more codes.", prediction };
+      return { ok: true, message: "SIM blocked. Codes stop here.", prediction };
     }
 
     case "bank": {
       if (run.bankFrozen) {
-        return { ok: true, message: "Account is already frozen.", prediction };
+        return { ok: true, message: "Account frozen. Nothing leaves tonight.", prediction };
       }
       run.bankFrozen = true;
       run.log.push({
         time: run.time,
         kind: "player_bank_frozen",
         place,
-        detail: "Bank account frozen.",
+        detail: "Account frozen. Nothing leaves tonight.",
       });
       if (getLegalMoves(run, setup).length === 0) {
         finishRun(run, "locked_out");
       }
-      return { ok: true, message: "Bank account frozen.", prediction };
+      return { ok: true, message: "Account frozen. Nothing leaves tonight.", prediction };
     }
 
     case "cyber_cafe": {
       if (run.email === "safe") {
-        return { ok: true, message: "Email is already secured.", prediction };
+        return { ok: true, message: "Email is already yours.", prediction };
       }
       if (!setup.paperCodes) {
         const cb = laterMessage(run, "paperCodes", "Backup codes");
@@ -497,12 +506,12 @@ export function performPlaceAction(
         time: run.time,
         kind: "player_email_safe",
         place,
-        detail: "Email reclaimed using your paper backup codes.",
+        detail: "Email back in your hands.",
       });
       if (getLegalMoves(run, setup).length === 0) {
         finishRun(run, "locked_out");
       }
-      return { ok: true, message: "Email secured with paper codes.", prediction };
+      return { ok: true, message: "Email back in your hands.", prediction };
     }
 
     case "veg_cart": {
@@ -518,24 +527,28 @@ export function performPlaceAction(
 
     case "home": {
       if (run.familyWarned) {
-        return { ok: true, message: "Amma is already warned.", prediction };
+        return { ok: true, message: "Amma already knows.", prediction };
       }
       if (run.chat === "his" && !run.hasItem) {
-        const msg = `He already messaged her. Bring ${run.item} so she believes it's you.`;
+        const msg = "You just messaged me. What did I ask you to bring?";
         run.log.push({ time: run.time, kind: "player_family_refused", place, detail: msg });
         return { ok: false, message: msg, prediction };
       }
       run.familyWarned = true;
+      const msg =
+        run.chat === "his"
+          ? "It's you. Come in."
+          : "Lost your phone? Come in. I won't send anyone money.";
       run.log.push({
         time: run.time,
         kind: "player_family_warned",
         place,
-        detail: "Amma knows the phone is stolen.",
+        detail: msg,
       });
       if (getLegalMoves(run, setup).length === 0) {
         finishRun(run, "locked_out");
       }
-      return { ok: true, message: "Amma is warned.", prediction };
+      return { ok: true, message: msg, prediction };
     }
 
     case "helpline": {
@@ -579,7 +592,7 @@ export function triggerCodeTrap(run: Run, place: ActionablePlaceId): void {
     time: run.time,
     kind: "player_code_trap",
     place,
-    detail: `Verification code sent to your stolen number from ${place}.`,
+    detail: "Code sent to your number. He has your number.",
   });
 }
 

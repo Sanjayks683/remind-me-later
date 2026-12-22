@@ -157,6 +157,7 @@ export type Run = {
   transfers: TransferRecord[];
   simCounters: [number, number, number];
   simRechargeIndex: number;
+  simWrongCooldownUntil: number;
   rechargeAmount: number;
   item: BusItem;
   thiefPhase: "idle" | "telegraph" | "acting";
