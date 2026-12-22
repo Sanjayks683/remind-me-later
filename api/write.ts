@@ -64,11 +64,11 @@ function parseJsonObject(text: string): Record<string, unknown> | null {
 }
 
 async function generateWithFallback(apiKey: string, prompt: string): Promise<{ text: string; model: string }> {
-  const primary = process.env.GEMINI_WRITER_MODEL || "gemini-4-hydrogen";
-  const models = [primary, "gemini-3.5-flash-lite"].filter(
+  const primary = process.env.GEMINI_WRITER_MODEL || "gemini-3.5-flash-lite";
+  const models = [primary, "gemini-4-hydrogen"].filter(
     (m, i, arr) => arr.indexOf(m) === i,
   );
-  const ai = new GoogleGenAI({ apiKey, httpOptions: { timeout: 3500 } });
+  const ai = new GoogleGenAI({ apiKey, httpOptions: { timeout: 4500 } });
 
   let lastErr: unknown;
   for (const model of models) {

@@ -20,7 +20,7 @@ Open the local URL printed by Vite. The game runs with no API key and no paid bi
 cp .env.example .env
 ```
 
-On Vercel, set `GEMINI_API_KEY` in the project environment variables. Optional: set `GEMINI_WRITER_MODEL` to override the default writer model (`gemini-4-hydrogen`).
+On Vercel, set `GEMINI_API_KEY` in the project environment variables. Optional: set `GEMINI_WRITER_MODEL` to override the default writer model (`gemini-3.5-flash-lite`).
 
 ## What it does and the twist
 
@@ -52,7 +52,7 @@ A run ends when the thief runs out of legal moves ("Locked out") or when the pho
 
 ```text
 src/rules/     Pure deterministic state, moves, places, and seeded RNG
-src/thief/     Prefetch client with 1.2s timeout and local weighted fallback
+src/thief/     Prefetch client with 3.8s timeout and local weighted fallback
 src/city/      48x32 tile map, dynamic camera, movement, traffic, and alley dog
 src/draw/      Canvas 2D painted signs, shutters, cables, eye, and scarf trail
 src/scenes/    Start lock screen, bus ride, city, pause, and dimmed receipt
@@ -67,8 +67,8 @@ All game rules live in `src/rules/` with no rendering or network code. Same seed
 
 - **Thief decisions (`api/decide.ts`)**: Calls `gemini-decision-2` through `@google/genai` (`v1beta`, `ai.decisions.create`) with two closed-ended `choice` questions: `next_move` (only legal moves) and `owner_next` (only unvisited buildings). The model returns calibrated probabilities for every option. Cables grow thicker (2px to 9px) and glow in proportion to those probabilities for two seconds before the thief commits, and an eye opens over the building he expects you to visit next. Guessing right cuts his remaining move time by 30%; faking him out adds two seconds.
 - **Single-option guard**: When only one legal move or unvisited place exists, the server resolves it deterministically without calling the model, since `choice` questions require at least two options.
-- **Writer (`api/write.ts`)**: Calls `gemini-4-hydrogen` (with `gemini-3.5-flash-lite` backup) via `ai.interactions.create` twice per run in the background: once to draft the bus messages constrained to fixed item and recharge lists, and once at the end to write the thief's one-to-five star review from structured event counts.
-- **No paid billing required**: All models used are on Google's Free Tier with zero paid-only tools (no search grounding, maps, image, video, or audio APIs). If the API key is missing, hits a free-tier limit, or exceeds 1.2 seconds, a local weighted thief and handwritten lines take over automatically. A closed "Behind the scenes" panel under Pause and the receipt reports live versus fallback counts.
+- **Writer (`api/write.ts`)**: Calls `gemini-3.5-flash-lite` (with `gemini-4-hydrogen` backup) via `ai.interactions.create` twice per run in the background: once to draft the bus messages constrained to fixed item and recharge lists, and once at the end to write the thief's one-to-five star review from structured event counts.
+- **No paid billing required**: All models used are on Google's Free Tier with zero paid-only tools (no search grounding, maps, image, video, or audio APIs). If the API key is missing, hits a free-tier limit, or exceeds the 3.8s decision timeout, a local weighted thief and handwritten lines take over automatically. A closed "Behind the scenes" panel under Pause and the receipt reports live versus fallback counts.
 
 ### Checks and verification
 

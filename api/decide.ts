@@ -261,7 +261,7 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
   try {
     const ai = new GoogleGenAI({
       apiKey,
-      httpOptions: { apiVersion: "v1beta", timeout: 1100 },
+      httpOptions: { apiVersion: "v1beta", timeout: 3500 },
     });
 
     const result = await ai.decisions.create({

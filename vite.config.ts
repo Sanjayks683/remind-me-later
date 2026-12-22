@@ -1,8 +1,23 @@
 import { defineConfig } from "vite";
 import { pathToFileURL } from "node:url";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
+
+function loadLocalEnv(): void {
+  const envPath = join(process.cwd(), ".env");
+  if (!existsSync(envPath)) return;
+  const content = readFileSync(envPath, "utf8");
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    const val = line.slice(eq + 1).trim();
+    if (!process.env[key]) process.env[key] = val;
+  }
+}
 
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -85,12 +100,14 @@ export default defineConfig({
     {
       name: "local-api-routes",
       configureServer(server) {
+        loadLocalEnv();
         attachApiMiddleware(server.middlewares, async (route) => {
           const mod = (await server.ssrLoadModule(`${route}.ts`)) as { default: ApiHandler };
           return mod.default;
         });
       },
       configurePreviewServer(server) {
+        loadLocalEnv();
         const compiled = new Map<string, ApiHandler>();
         attachApiMiddleware(server.middlewares, async (route) => {
           const cached = compiled.get(route);

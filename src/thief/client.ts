@@ -110,7 +110,7 @@ export class ThiefClient {
     }
 
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 1200);
+    const timer = window.setTimeout(() => controller.abort(), 3800);
     const start = performance.now();
 
     try {
@@ -140,7 +140,7 @@ export class ThiefClient {
 
   public async fetchOpening(seed: number): Promise<BusScenario> {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 2800);
+    const timer = window.setTimeout(() => controller.abort(), 5000);
     try {
       const response = await fetch("/api/write", {
         method: "POST",
@@ -173,7 +173,7 @@ export class ThiefClient {
     seed: number,
   ): Promise<{ stars: number; text: string; source: "gemini" | "handwritten" }> {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 3000);
+    const timer = window.setTimeout(() => controller.abort(), 5000);
     try {
       const response = await fetch("/api/write", {
         method: "POST",
