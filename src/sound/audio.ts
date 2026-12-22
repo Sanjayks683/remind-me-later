@@ -7,6 +7,7 @@ export class GameAudio {
   private cableGain: GainNode | null = null;
   private muted = false;
   private lastHeartbeat = 0;
+  private lastHorn = 0;
 
   constructor(initialMuted = false) {
     this.muted = initialMuted;
@@ -260,6 +261,26 @@ export class GameAudio {
       gain.connect(this.ctx.destination);
       osc.start(now + offset);
       osc.stop(now + offset + 0.14);
+    }
+  }
+
+  public playAutoHorn(nowSec: number): void {
+    if (this.muted || !this.ctx) return;
+    if (nowSec - this.lastHorn < 3.2) return;
+    this.lastHorn = nowSec;
+    const now = this.ctx.currentTime;
+    for (const offset of [0, 0.14]) {
+      const osc = this.ctx.createOscillator();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(offset === 0 ? 440 : 480, now + offset);
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now + offset);
+      gain.gain.linearRampToValueAtTime(0.032, now + offset + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.1);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now + offset);
+      osc.stop(now + offset + 0.11);
     }
   }
 }

@@ -4,7 +4,6 @@ import { pickHandwrittenOpening } from "./replay/fallbacks";
 import {
   loadProgress,
   recordFinishedRun,
-  resetSevenNights,
   saveProgress,
 } from "./replay/storage";
 import { createRun } from "./rules/engine";
@@ -20,7 +19,6 @@ import type {
 } from "./rules/types";
 import { BusScene } from "./scenes/busScene";
 import { CityScene } from "./scenes/cityScene";
-import { createMenuOverlay } from "./scenes/menuOverlay";
 import { ReceiptScene } from "./scenes/receiptScene";
 import { GameAudio } from "./sound/audio";
 import { ThiefClient } from "./thief/client";
@@ -28,26 +26,21 @@ import { ThiefClient } from "./thief/client";
 type ActiveScene = BusScene | CityScene | ReceiptScene | null;
 
 const appRoot = document.getElementById("app");
-if (!appRoot) {
-  throw new Error("Missing #app container");
-}
+if (!appRoot) throw new Error("Missing #app container");
 
 const sceneContainer = document.createElement("div");
 sceneContainer.className = "scene-root";
-const overlayContainer = document.createElement("div");
-appRoot.append(sceneContainer, overlayContainer);
+appRoot.appendChild(sceneContainer);
 
 const thiefClient = new ThiefClient();
 let progress = loadProgress();
 const audio = new GameAudio(progress.muted);
 
 let currentScene: ActiveScene = null;
-let currentMode: ModeId = "seven_nights";
 let currentSetup: Setup = { ...progress.sevenNightsSetup };
 let currentPrompts: Partial<Record<SettingKey, PromptDecision>> = {};
 let currentScenario: BusScenario = pickHandwrittenOpening(Date.now());
 let currentSeed = Date.now();
-let menuOpen = false;
 
 function disposeScene(): void {
   if (currentScene) {
@@ -56,40 +49,12 @@ function disposeScene(): void {
   }
 }
 
-function closeMenu(): void {
-  menuOpen = false;
-  overlayContainer.innerHTML = "";
-}
-
 function toggleMute(): boolean {
   const next = !audio.isMuted();
   audio.setMuted(next);
   progress.muted = next;
   saveProgress(progress);
   return next;
-}
-
-function openMenu(): void {
-  if (menuOpen) {
-    closeMenu();
-    return;
-  }
-  menuOpen = true;
-  overlayContainer.innerHTML = "";
-  const overlay = createMenuOverlay(progress, currentMode, {
-    onSelectMode(mode) {
-      closeMenu();
-      audio.unlock();
-      startMode(mode);
-    },
-    onResetSevenNights() {
-      progress = resetSevenNights();
-      closeMenu();
-      startMode("seven_nights");
-    },
-    onClose: closeMenu,
-  });
-  overlayContainer.appendChild(overlay);
 }
 
 function startBusOpening(): void {
@@ -114,16 +79,13 @@ function startBusOpening(): void {
       saveProgress(progress);
       launchCityRun("seven_nights", progress.sevenNightsNight, currentSetup, currentScenario);
     },
-    openMenu,
+    (mode) => startMode(mode),
     toggleMute,
   );
   currentScene = bus;
 
-  // Ask the writer model in the background; never block the bus scene.
   void thiefClient.fetchOpening(currentSeed).then((fresh) => {
-    if (currentScene === bus) {
-      bus.updateScenario(fresh);
-    }
+    if (currentScene === bus) bus.updateScenario(fresh);
   });
 }
 
@@ -137,7 +99,6 @@ function launchCityRun(
   disposeScene();
   const seed = seedOverride ?? Math.floor(Date.now() % 1000000);
   currentSeed = seed;
-  currentMode = mode;
   currentSetup = { ...setup };
 
   const run = createRun({
@@ -158,19 +119,29 @@ function launchCityRun(
     thiefClient,
     audio,
     {
-      onRunEnded: (finishedRun) => showReceipt(finishedRun, currentSetup),
-      onOpenModes: openMenu,
+      onRunEnded: (finishedRun, backdropCanvas) =>
+        showReceipt(finishedRun, currentSetup, backdropCanvas),
+      onRestartNight: () => {
+        thiefClient.resetTelemetry();
+        launchCityRun(mode, night, setup, scenario, seedOverride);
+      },
+      onBackToBus: () => startBusOpening(),
       onToggleMute: toggleMute,
     },
   );
 }
 
-function showReceipt(run: Run, setup: Setup): void {
+function showReceipt(
+  run: Run,
+  setup: Setup,
+  backdropCanvas: HTMLCanvasElement,
+): void {
   disposeScene();
   progress = recordFinishedRun(run.mode, run.routeTaken, run.money, run.familyLoss);
 
   const receipt = new ReceiptScene(
     sceneContainer,
+    backdropCanvas,
     run,
     setup,
     thiefClient.telemetry,
@@ -211,20 +182,13 @@ function showReceipt(run: Run, setup: Setup): void {
           );
         }
       },
-      onOpenModes: openMenu,
-      onResetSevenNights() {
-        progress = resetSevenNights();
-        startMode("seven_nights");
-      },
+      onBackToBus: () => startBusOpening(),
     },
   );
   currentScene = receipt;
 
-  // Measure the real cost of each "Later" with 300 replays in a Web Worker.
   void measureLaterCosts(run.seed, run.mode, setup, run.routeTaken, 300).then((costs) => {
-    if (currentScene === receipt) {
-      receipt.setCosts(costs);
-    }
+    if (currentScene === receipt) receipt.setCosts(costs);
   });
 
   const movesCompleted: MoveId[] = run.log
@@ -250,23 +214,14 @@ function showReceipt(run: Run, setup: Setup): void {
       run.seed,
     )
     .then((review) => {
-      if (currentScene === receipt) {
-        receipt.setReview(review);
-      }
+      if (currentScene === receipt) receipt.setReview(review);
     });
 }
 
 function startMode(mode: ModeId): void {
-  currentMode = mode;
   thiefClient.resetTelemetry();
   if (mode === "seven_nights") {
-    if (progress.sevenNightsNight === 1) {
-      startBusOpening();
-    } else {
-      const scenario = pickHandwrittenOpening(Date.now());
-      currentScenario = scenario;
-      launchCityRun("seven_nights", progress.sevenNightsNight, progress.sevenNightsSetup, scenario);
-    }
+    startBusOpening();
     return;
   }
   if (mode === "he_remembers") {
@@ -292,4 +247,4 @@ function startMode(mode: ModeId): void {
   );
 }
 
-startMode("seven_nights");
+startBusOpening();

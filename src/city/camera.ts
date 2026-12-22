@@ -1,16 +1,22 @@
 import { GRID_COLS, GRID_ROWS } from "../rules/places";
-import { TILE_SIZE } from "./map";
+
+export function computeTileSize(viewWidth: number): number {
+  if (viewWidth <= 0) return 52;
+  return Math.max(40, Math.min(72, Math.round(viewWidth / 20)));
+}
 
 export type Camera = {
   x: number;
   y: number;
+  tileSize: number;
   shake: number;
 };
 
-export function createCamera(playerX: number, playerY: number): Camera {
+export function createCamera(playerX: number, playerY: number, tileSize = 52): Camera {
   return {
-    x: playerX * TILE_SIZE,
-    y: playerY * TILE_SIZE,
+    x: playerX * tileSize,
+    y: playerY * tileSize,
+    tileSize,
     shake: 0,
   };
 }
@@ -22,13 +28,22 @@ export function stepCamera(
   viewWidth: number,
   viewHeight: number,
   dt: number,
+  reducedMotion = false,
 ): void {
-  const worldW = GRID_COLS * TILE_SIZE;
-  const worldH = GRID_ROWS * TILE_SIZE;
+  const newSize = computeTileSize(viewWidth);
+  if (newSize !== camera.tileSize) {
+    const ratio = newSize / camera.tileSize;
+    camera.x *= ratio;
+    camera.y *= ratio;
+    camera.tileSize = newSize;
+  }
 
-  const targetX = playerX * TILE_SIZE;
-  const targetY = playerY * TILE_SIZE;
-  const follow = 1 - Math.exp(-8 * dt);
+  const worldW = GRID_COLS * camera.tileSize;
+  const worldH = GRID_ROWS * camera.tileSize;
+
+  const targetX = playerX * camera.tileSize;
+  const targetY = playerY * camera.tileSize;
+  const follow = reducedMotion ? 1 : 1 - Math.exp(-8 * dt);
   camera.x += (targetX - camera.x) * follow;
   camera.y += (targetY - camera.y) * follow;
 
@@ -47,7 +62,7 @@ export function stepCamera(
     camera.y = Math.max(halfH, Math.min(worldH - halfH, camera.y));
   }
 
-  camera.shake = Math.max(0, camera.shake - dt * 18);
+  camera.shake = reducedMotion ? 0 : Math.max(0, camera.shake - dt * 22);
 }
 
 export function getCameraOffset(

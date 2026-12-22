@@ -5,8 +5,7 @@ import type { GameAudio } from "../sound/audio";
 
 export type ReceiptCallbacks = {
   onNextRun: (chosenFix: SettingKey | null) => void;
-  onOpenModes: () => void;
-  onResetSevenNights: () => void;
+  onBackToBus: () => void;
 };
 
 type ReceiptLine = {
@@ -29,59 +28,59 @@ function buildReceiptLines(
   costs: SettingCostResult[] | null,
 ): ReceiptLine[] {
   const now = new Date();
-  const stamp = `${String(now.getDate()).padStart(2, "0")}-${String(now.getMonth() + 1).padStart(2, "0")}-${now.getFullYear()}   ${now.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true }).toUpperCase()}`;
+  const stamp = `${String(now.getDate()).padStart(2, "0")}-${String(now.getMonth() + 1).padStart(2, "0")}-${now.getFullYear()}  ${now.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true }).toUpperCase()}`;
 
   const lines: ReceiptLine[] = [
     { left: "REMIND ME LATER", tone: "bold" },
     { left: stamp },
-    { left: "--------------------------------", tone: "divider" },
+    { left: "--------------------------", tone: "divider" },
   ];
 
   const skipped: SettingKey[] = (["theftProtection", "simPin", "paperCodes"] as SettingKey[]).filter(
     (k) => !setup[k],
   );
   const labels: Record<SettingKey, string> = {
-    theftProtection: "Theft protection",
+    theftProtection: "THEFT PROTECTION",
     simPin: "SIM PIN",
-    paperCodes: "Backup codes",
+    paperCodes: "BACKUP CODES",
   };
 
   if (skipped.length === 0) {
-    lines.push({ left: "All three settings", right: "ON", tone: "good" });
+    lines.push({ left: "ALL SETTINGS", right: "ON", tone: "good" });
   } else {
     for (const key of skipped) {
       const prompt = run.prompts[key];
-      const when = prompt?.pressedAt ? `${prompt.pressedAt}  ` : "";
+      const when = prompt?.pressedAt ? `${prompt.pressedAt} ` : "";
       const costRow = costs?.find((c) => c.setting === key);
-      const costText = costRow ? costRow.costDisplay : "measuring…";
+      const costText = costRow ? costRow.costDisplay.toUpperCase() : "MEASURING";
       lines.push({
         left: `${when}${labels[key]}`,
         sub: "REMIND ME LATER",
-        right: costText === "0" ? "0" : `cost ${costText}`,
+        right: costText === "0" ? "0" : costText,
         tone: costRow && costRow.moneyDelta > 0 ? "bad" : "normal",
       });
     }
   }
 
-  lines.push({ left: "--------------------------------", tone: "divider" });
+  lines.push({ left: "--------------------------", tone: "divider" });
   lines.push({
-    left: "Code sent to thief",
+    left: "CODE SENT TO THIEF",
     right: `x${run.codesSentToThief}`,
     tone: run.codesSentToThief > 0 ? "bad" : "good",
   });
   const totalPreds = run.predictionsCorrect + run.predictionsWrong;
   if (totalPreds > 0) {
     lines.push({
-      left: "He guessed you right",
-      right: `${run.predictionsCorrect} of ${totalPreds}`,
+      left: "GUESSED YOU RIGHT",
+      right: `${run.predictionsCorrect} OF ${totalPreds}`,
     });
   }
   lines.push({
-    left: "Family lost",
+    left: "FAMILY LOST",
     right: `₹${run.familyLoss.toLocaleString("en-IN")}`,
     tone: run.familyLoss > 0 ? "bad" : "normal",
   });
-  lines.push({ left: "--------------------------------", tone: "divider" });
+  lines.push({ left: "--------------------------", tone: "divider" });
   lines.push({
     left: "LEFT IN ACCOUNT",
     right: `₹${run.money.toLocaleString("en-IN")}`,
@@ -93,21 +92,24 @@ function buildReceiptLines(
     tone: "bold",
   });
   lines.push({
-    left: run.endReason === "locked_out" ? "STATUS: LOCKED OUT" : "STATUS: BATTERY DEAD",
-    tone: "normal",
+    left:
+      run.endReason === "locked_out"
+        ? "LOCKED OUT. TORCH & CALC."
+        : "HIS BATTERY DIED.",
   });
 
   return lines;
 }
 
+// Saved receipt: 720px wide PNG with the live link printed at the bottom (DESIGN.md §10).
 function downloadReceiptPng(
   lines: ReceiptLine[],
   review: { stars: number; text: string } | null,
 ): void {
-  const width = 460;
-  const lineH = 26;
-  const extra = review ? 105 : 24;
-  const height = 64 + lines.length * lineH + extra;
+  const width = 720;
+  const lineH = 38;
+  const extra = review ? 150 : 40;
+  const height = 110 + lines.length * lineH + extra;
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
@@ -117,11 +119,11 @@ function downloadReceiptPng(
   ctx.fillStyle = "#FFFFFF";
   ctx.fillRect(0, 0, width, height);
   ctx.strokeStyle = "#1D1A16";
-  ctx.lineWidth = 2;
-  ctx.strokeRect(12, 12, width - 24, height - 24);
+  ctx.lineWidth = 3;
+  ctx.strokeRect(20, 20, width - 40, height - 40);
 
-  let y = 46;
-  ctx.font = '500 14px "IBM Plex Mono", monospace';
+  let y = 74;
+  ctx.font = '500 22px "IBM Plex Mono", monospace';
   for (const line of lines) {
     ctx.fillStyle =
       line.tone === "bad"
@@ -130,34 +132,39 @@ function downloadReceiptPng(
           ? "#1E6B4A"
           : "#1D1A16";
     ctx.textAlign = "left";
-    ctx.fillText(line.left, 28, y);
+    ctx.fillText(line.left, 52, y);
     if (line.right) {
       ctx.textAlign = "right";
-      ctx.fillText(line.right, width - 28, y);
+      ctx.fillText(line.right, width - 52, y);
     }
     y += lineH;
   }
 
   if (review) {
-    y += 12;
+    y += 18;
     ctx.textAlign = "left";
     ctx.fillStyle = "#1D1A16";
-    ctx.fillText("★".repeat(review.stars) + "☆".repeat(5 - review.stars), 28, y);
-    y += 22;
+    ctx.fillText("★".repeat(review.stars) + "☆".repeat(5 - review.stars), 52, y);
+    y += 32;
     const words = review.text.split(" ");
     let row = "";
     for (const w of words) {
       const test = row ? `${row} ${w}` : w;
-      if (ctx.measureText(test).width > width - 56) {
-        ctx.fillText(row, 28, y);
+      if (ctx.measureText(test).width > width - 104) {
+        ctx.fillText(row, 52, y);
         row = w;
-        y += 18;
+        y += 28;
       } else {
         row = test;
       }
     }
-    if (row) ctx.fillText(row, 28, y);
+    if (row) ctx.fillText(row, 52, y);
   }
+
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#524B42";
+  ctx.font = '500 18px "IBM Plex Mono", monospace';
+  ctx.fillText(window.location.origin, width / 2, height - 42);
 
   const link = document.createElement("a");
   link.download = "remind-me-later-receipt.png";
@@ -172,17 +179,17 @@ function openWalletCardPrint(): void {
   <style>
     body{font-family:"IBM Plex Mono",monospace;padding:24px;color:#1D1A16;background:#fff}
     .card{border:2px dashed #1D1A16;padding:18px;max-width:360px;margin:0 auto}
-    h1{font-size:16px;margin:0 0 12px;letter-spacing:.04em}
-    .row{margin:14px 0;font-size:13px}
+    h1{font-size:18px;margin:0 0 12px}
+    .row{margin:14px 0;font-size:15px}
     .line{border-bottom:1px solid #1D1A16;height:18px;margin-top:4px}
-    p{font-size:11px;color:#524B42;margin-top:16px}
+    p{font-size:14px;color:#524B42;margin-top:16px}
   </style></head><body>
   <div class="card">
     <h1>IF MY PHONE IS GONE</h1>
     <div class="row">Family contact<div class="line"></div></div>
     <div class="row">SIM provider block line<div class="line"></div></div>
     <div class="row">Bank fraud number<div class="line"></div></div>
-    <div class="row">Cyber fraud helpline: <strong>1930</strong></div>
+    <div class="row">National fraud helpline: <strong>1930</strong></div>
     <p>Fill with a pen and keep in your wallet. Do not type private numbers online.</p>
   </div>
   <script>window.print();</script></body></html>`);
@@ -196,18 +203,22 @@ export class ReceiptScene {
   private telemetry: AiTelemetry;
   private audio: GameAudio;
   private callbacks: ReceiptCallbacks;
+  private reducedMotion: boolean;
   private paperEl!: HTMLElement;
   private reviewEl!: HTMLElement;
   private controlsEl!: HTMLElement;
+  private helpLinksEl!: HTMLElement;
   private telemetryEl!: HTMLElement;
   private costs: SettingCostResult[] | null = null;
   private review: { stars: number; text: string; source: "gemini" | "handwritten" } | null = null;
   private selectedFix: SettingKey | null = null;
+  private showHelpLinks = false;
   private timers: number[] = [];
   private destroyed = false;
 
   constructor(
     container: HTMLElement,
+    backdropCanvas: HTMLCanvasElement | null,
     run: Run,
     setup: Setup,
     telemetry: AiTelemetry,
@@ -220,8 +231,14 @@ export class ReceiptScene {
     this.telemetry = telemetry;
     this.audio = audio;
     this.callbacks = callbacks;
-    this.renderShell();
-    this.animatePrint(buildReceiptLines(run, setup, null));
+    this.reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    this.renderShell(backdropCanvas);
+    const lines = buildReceiptLines(run, setup, null);
+    if (this.reducedMotion) {
+      this.renderStaticReceipt(lines);
+    } else {
+      this.animatePrint(lines);
+    }
   }
 
   public destroy(): void {
@@ -233,7 +250,9 @@ export class ReceiptScene {
   public setCosts(costs: SettingCostResult[]): void {
     if (this.destroyed) return;
     this.costs = costs;
-    const ranked = [...costs].sort((a, b) => b.moneyDelta - a.moneyDelta || b.emailSavedRateDelta - a.emailSavedRateDelta);
+    const ranked = [...costs].sort(
+      (a, b) => b.moneyDelta - a.moneyDelta || b.emailSavedRateDelta - a.emailSavedRateDelta,
+    );
     if (!this.selectedFix && ranked.length > 0) {
       this.selectedFix = ranked[0].setting;
     }
@@ -258,26 +277,56 @@ export class ReceiptScene {
     this.updateTelemetry();
   }
 
-  private renderShell(): void {
+  private renderShell(backdropCanvas: HTMLCanvasElement | null): void {
     this.root.innerHTML = "";
     const screen = document.createElement("div");
     screen.className = "receipt-screen";
+
+    if (backdropCanvas) {
+      const bgWrap = document.createElement("div");
+      bgWrap.className = "receipt-city-bg";
+      bgWrap.style.backgroundImage = `url(${backdropCanvas.toDataURL("image/png")})`;
+      screen.appendChild(bgWrap);
+    }
+
+    const layout = document.createElement("div");
+    layout.className = "receipt-layout";
 
     const paper = document.createElement("div");
     paper.className = "receipt-paper";
     this.paperEl = paper;
 
+    const side = document.createElement("div");
+    side.className = "receipt-side";
+
     const review = document.createElement("div");
     review.className = "thief-review";
     const loading = document.createElement("p");
     loading.className = "review-text";
-    loading.textContent = "The thief is writing a review…";
+    loading.textContent = "His review is arriving…";
     review.appendChild(loading);
     this.reviewEl = review;
 
     const controls = document.createElement("div");
     controls.className = "receipt-controls";
     this.controlsEl = controls;
+
+    const helpLinks = document.createElement("div");
+    helpLinks.className = "real-help-links hidden";
+    const androidLink = document.createElement("a");
+    androidLink.className = "quiet-link";
+    androidLink.href = "https://support.google.com/android/answer/15146908";
+    androidLink.target = "_blank";
+    androidLink.rel = "noreferrer";
+    androidLink.textContent = "Android: Remote Lock ↗";
+    const iphoneLink = document.createElement("a");
+    iphoneLink.className = "quiet-link";
+    iphoneLink.href = "https://support.apple.com/en-us/120340";
+    iphoneLink.target = "_blank";
+    iphoneLink.rel = "noreferrer";
+    iphoneLink.textContent = "iPhone: Stolen Device Protection ↗";
+    helpLinks.append(androidLink, iphoneLink);
+    this.helpLinksEl = helpLinks;
 
     const details = document.createElement("details");
     details.className = "behind-scenes";
@@ -288,10 +337,9 @@ export class ReceiptScene {
     this.telemetryEl = body;
     details.append(summary, body);
 
-    const wrap = document.createElement("div");
-    wrap.className = "receipt-wrap";
-    wrap.append(paper, review, controls, details);
-    screen.appendChild(wrap);
+    side.append(review, controls, helpLinks, details);
+    layout.append(paper, side);
+    screen.appendChild(layout);
     this.root.appendChild(screen);
 
     this.renderControls();
@@ -333,7 +381,7 @@ export class ReceiptScene {
         if (line.tone !== "divider") {
           this.audio.playReceiptTick();
         }
-      }, idx * 85);
+      }, idx * 90);
       this.timers.push(id);
     });
   }
@@ -358,14 +406,14 @@ export class ReceiptScene {
       paperCodes: "Backup codes",
     };
 
-    if (this.run.mode === "seven_nights" && skipped.length > 0 && this.run.night < 7) {
+    if (this.run.mode === "seven_nights" && this.run.night < 7 && skipped.length > 0) {
       if (!this.selectedFix || this.setup[this.selectedFix]) {
         this.selectedFix = skipped[0];
       }
-      const pickerTitle = document.createElement("div");
-      pickerTitle.className = "picker-label";
-      pickerTitle.textContent = "Turn on one setting before the next night:";
-      this.controlsEl.appendChild(pickerTitle);
+      const pickerLabel = document.createElement("div");
+      pickerLabel.className = "picker-label";
+      pickerLabel.textContent = "Turn on one setting:";
+      this.controlsEl.appendChild(pickerLabel);
 
       const picker = document.createElement("div");
       picker.className = "fix-picker";
@@ -387,11 +435,7 @@ export class ReceiptScene {
     cta.type = "button";
     cta.className = "btn-primary receipt-cta";
     if (this.run.mode === "seven_nights") {
-      if (this.run.night < 7) {
-        cta.textContent = `Start night ${this.run.night + 1}`;
-      } else {
-        cta.textContent = "Replay night 7";
-      }
+      cta.textContent = this.run.night < 7 ? `Start night ${this.run.night + 1}` : "Replay night 7";
     } else if (this.run.mode === "he_remembers") {
       cta.textContent = "Survive next night";
     } else {
@@ -400,60 +444,39 @@ export class ReceiptScene {
     cta.addEventListener("click", () => this.callbacks.onNextRun(this.selectedFix));
     this.controlsEl.appendChild(cta);
 
-    const secondaryRow = document.createElement("div");
-    secondaryRow.className = "receipt-secondary-row";
+    const quietRow = document.createElement("div");
+    quietRow.className = "receipt-quiet-row";
 
-    const realAndroid = document.createElement("a");
-    realAndroid.className = "btn-secondary link-btn";
-    realAndroid.href = "https://support.google.com/android/answer/15146908";
-    realAndroid.target = "_blank";
-    realAndroid.rel = "noreferrer";
-    realAndroid.textContent = "Turn it on (Android) ↗";
-
-    const realIphone = document.createElement("a");
-    realIphone.className = "btn-secondary link-btn";
-    realIphone.href = "https://support.apple.com/en-us/120340";
-    realIphone.target = "_blank";
-    realIphone.rel = "noreferrer";
-    realIphone.textContent = "Turn it on (iPhone) ↗";
+    const realBtn = document.createElement("button");
+    realBtn.type = "button";
+    realBtn.className = "quiet-link";
+    realBtn.textContent = "Turn it on for real";
+    realBtn.addEventListener("click", () => {
+      this.showHelpLinks = !this.showHelpLinks;
+      this.helpLinksEl.classList.toggle("hidden", !this.showHelpLinks);
+    });
 
     const saveBtn = document.createElement("button");
     saveBtn.type = "button";
-    saveBtn.className = "btn-secondary";
-    saveBtn.textContent = "Save receipt as image";
+    saveBtn.className = "quiet-link";
+    saveBtn.textContent = "Save receipt";
     saveBtn.addEventListener("click", () => {
       downloadReceiptPng(buildReceiptLines(this.run, this.setup, this.costs), this.review);
     });
 
-    secondaryRow.append(realAndroid, realIphone, saveBtn);
-    this.controlsEl.appendChild(secondaryRow);
-
-    const quietRow = document.createElement("div");
-    quietRow.className = "receipt-quiet-row";
-
     const walletBtn = document.createElement("button");
     walletBtn.type = "button";
-    walletBtn.className = "text-btn light-text";
-    walletBtn.textContent = "Print wallet card";
+    walletBtn.className = "quiet-link";
+    walletBtn.textContent = "Wallet card";
     walletBtn.addEventListener("click", openWalletCardPrint);
 
-    const modesBtn = document.createElement("button");
-    modesBtn.type = "button";
-    modesBtn.className = "text-btn light-text";
-    modesBtn.textContent = "Modes";
-    modesBtn.addEventListener("click", this.callbacks.onOpenModes);
+    const busBtn = document.createElement("button");
+    busBtn.type = "button";
+    busBtn.className = "quiet-link";
+    busBtn.textContent = "Back to the bus";
+    busBtn.addEventListener("click", this.callbacks.onBackToBus);
 
-    quietRow.append(walletBtn, modesBtn);
-
-    if (this.run.mode === "seven_nights") {
-      const resetBtn = document.createElement("button");
-      resetBtn.type = "button";
-      resetBtn.className = "text-btn light-text";
-      resetBtn.textContent = "Restart from night 1";
-      resetBtn.addEventListener("click", this.callbacks.onResetSevenNights);
-      quietRow.appendChild(resetBtn);
-    }
-
+    quietRow.append(realBtn, saveBtn, walletBtn, busBtn);
     this.controlsEl.appendChild(quietRow);
   }
 
@@ -463,17 +486,17 @@ export class ReceiptScene {
         ? Math.round(this.telemetry.totalLatencyMs / this.telemetry.decisionCalls)
         : 0;
     this.telemetryEl.innerHTML = "";
-    const lines = [
-      `Decision calls: ${this.telemetry.decisionCalls} (${this.telemetry.geminiDecisions} Gemini Decision 2, ${this.telemetry.localFallbacks} local fallback)`,
-      `Average decision latency: ${avgMs} ms`,
-      `Opening writer: ${this.telemetry.openingSource} · Review writer: ${this.telemetry.reviewSource} (${this.telemetry.writerModelUsed})`,
-      this.telemetry.lastFallbackReason
-        ? `Last fallback reason: ${this.telemetry.lastFallbackReason}`
-        : "No fallback reason recorded.",
+    const rows = [
+      `Decision calls: ${this.telemetry.decisionCalls} (${this.telemetry.geminiDecisions} live, ${this.telemetry.localFallbacks} local)`,
+      `Average latency: ${avgMs} ms`,
+      `Opening: ${this.telemetry.openingSource} · Review: ${this.telemetry.reviewSource}`,
     ];
-    for (const line of lines) {
+    if (this.telemetry.lastFallbackReason) {
+      rows.push(`Last fallback: ${this.telemetry.lastFallbackReason}`);
+    }
+    for (const row of rows) {
       const div = document.createElement("div");
-      div.textContent = line;
+      div.textContent = row;
       this.telemetryEl.appendChild(div);
     }
   }

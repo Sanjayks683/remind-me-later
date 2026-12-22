@@ -1,5 +1,5 @@
 import type { GameAudio } from "../sound/audio";
-import type { BusScenario, PromptDecision, SettingKey, Setup } from "../rules/types";
+import type { BusScenario, ModeId, PromptDecision, SettingKey, Setup } from "../rules/types";
 
 export type BusOutcome = {
   setup: Setup;
@@ -11,36 +11,30 @@ type PromptDef = {
   key: SettingKey;
   title: string;
   body: string;
-  setupLabel: string;
 };
 
 const PROMPTS: PromptDef[] = [
   {
     key: "theftProtection",
-    title: "Turn on theft protection?",
-    body: "Enables Remote Lock and hides message previews on your lock screen.",
-    setupLabel: "Set up (3s)",
+    title: "Protect this phone if it's stolen?",
+    body: "Turns on Remote Lock and hides message previews.",
   },
   {
     key: "simPin",
     title: "Set a SIM PIN?",
-    body: "Stops anyone from moving your SIM into another phone.",
-    setupLabel: "Set up (3s)",
+    body: "Stops anyone moving your SIM into another phone.",
   },
   {
     key: "paperCodes",
     title: "Save backup codes on paper?",
     body: "Lets you recover your email if you lose this phone.",
-    setupLabel: "Set up (3s)",
   },
 ];
 
-function formatClockTime(date: Date): string {
-  return date.toLocaleTimeString("en-IN", {
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-  }).toUpperCase();
+function formatClock(date: Date): string {
+  return date
+    .toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true })
+    .toUpperCase();
 }
 
 export class BusScene {
@@ -48,7 +42,7 @@ export class BusScene {
   private audio: GameAudio;
   private scenario: BusScenario;
   private onComplete: (outcome: BusOutcome) => void;
-  private onOpenModes: () => void;
+  private onSelectMode: (mode: ModeId) => void;
   private onToggleMute: () => boolean;
   private setup: Setup = { theftProtection: false, simPin: false, paperCodes: false };
   private prompts: Partial<Record<SettingKey, PromptDecision>> = {};
@@ -59,10 +53,11 @@ export class BusScene {
   private setupDoneCount = 0;
   private activeSetupTimer: number | null = null;
   private feedEl: HTMLElement | null = null;
-  private promptSlotEl: HTMLElement | null = null;
   private replySlotEl: HTMLElement | null = null;
+  private promptSlotEl: HTMLElement | null = null;
   private phoneEl: HTMLElement | null = null;
-  private muteBtn: HTMLButtonElement | null = null;
+  private screenEl: HTMLElement | null = null;
+  private soundLinkEl: HTMLButtonElement | null = null;
   private promptIndex = 0;
   private snatchDelayMs = 20000;
 
@@ -73,7 +68,7 @@ export class BusScene {
     initialSetup: Setup,
     seed: number,
     onComplete: (outcome: BusOutcome) => void,
-    onOpenModes: () => void,
+    onSelectMode: (mode: ModeId) => void,
     onToggleMute: () => boolean,
   ) {
     this.root = container;
@@ -81,10 +76,10 @@ export class BusScene {
     this.audio = audio;
     this.setup = { ...initialSetup };
     this.onComplete = onComplete;
-    this.onOpenModes = onOpenModes;
+    this.onSelectMode = onSelectMode;
     this.onToggleMute = onToggleMute;
     this.snatchDelayMs = 18000 + (Math.abs(seed) % 6000);
-    this.renderInitial();
+    this.renderLockScreen();
   }
 
   public destroy(): void {
@@ -99,9 +94,7 @@ export class BusScene {
   }
 
   private clearTimers(): void {
-    for (const id of this.timers) {
-      window.clearTimeout(id);
-    }
+    for (const id of this.timers) window.clearTimeout(id);
     this.timers = [];
     if (this.activeSetupTimer !== null) {
       window.clearInterval(this.activeSetupTimer);
@@ -116,10 +109,11 @@ export class BusScene {
     this.timers.push(id);
   }
 
-  private renderInitial(): void {
+  private renderLockScreen(): void {
     this.root.innerHTML = "";
     const screen = document.createElement("div");
     screen.className = "bus-screen";
+    this.screenEl = screen;
 
     const lights = document.createElement("div");
     lights.className = "bus-lights";
@@ -131,47 +125,21 @@ export class BusScene {
     }
     screen.appendChild(lights);
 
-    const topBar = document.createElement("div");
-    topBar.className = "bus-topbar";
-
-    const brand = document.createElement("div");
-    brand.className = "bus-brand";
-    brand.textContent = "Remind Me Later";
-
-    const rightControls = document.createElement("div");
-    rightControls.className = "bus-topbar-actions";
-
-    const muteBtn = document.createElement("button");
-    muteBtn.type = "button";
-    muteBtn.className = "text-btn light-text";
-    muteBtn.textContent = this.audio.isMuted() ? "Sound off" : "Sound on";
-    muteBtn.addEventListener("click", () => {
-      const muted = this.onToggleMute();
-      muteBtn.textContent = muted ? "Sound off" : "Sound on";
-    });
-    this.muteBtn = muteBtn;
-
-    const modesBtn = document.createElement("button");
-    modesBtn.type = "button";
-    modesBtn.className = "text-btn light-text";
-    modesBtn.textContent = "Modes";
-    modesBtn.addEventListener("click", this.onOpenModes);
-
-    rightControls.append(muteBtn, modesBtn);
-    topBar.append(brand, rightControls);
-    screen.appendChild(topBar);
-
     const center = document.createElement("div");
     center.className = "bus-center";
 
+    // Subtle hand holding the phone silhouette.
+    const handWrap = document.createElement("div");
+    handWrap.className = "phone-hand-wrap";
+
     const phone = document.createElement("div");
-    phone.className = "bus-phone";
+    phone.className = "bus-phone is-lockscreen";
     this.phoneEl = phone;
 
     const notch = document.createElement("div");
     notch.className = "phone-notch";
     const statusTime = document.createElement("span");
-    statusTime.textContent = formatClockTime(new Date());
+    statusTime.textContent = formatClock(new Date());
     const statusBat = document.createElement("span");
     statusBat.textContent = "24%";
     notch.append(statusTime, statusBat);
@@ -180,42 +148,80 @@ export class BusScene {
     const body = document.createElement("div");
     body.className = "phone-body";
 
-    const intro = document.createElement("div");
-    intro.className = "phone-intro";
+    const lockView = document.createElement("div");
+    lockView.className = "lock-view";
 
-    const headline = document.createElement("h1");
-    headline.className = "phone-headline";
-    headline.textContent = "Night bus home";
-
-    const copy = document.createElement("p");
-    copy.className = "phone-copy";
-    copy.textContent = "Messages are arriving while your phone sits unlocked in your hand.";
+    const title = document.createElement("h1");
+    title.className = "lock-title";
+    title.textContent = "Remind Me Later";
 
     const pickBtn = document.createElement("button");
     pickBtn.type = "button";
-    pickBtn.className = "btn-primary phone-start-btn";
+    pickBtn.className = "btn-primary lock-start-btn";
     pickBtn.textContent = "Pick up your phone";
-    pickBtn.addEventListener("click", () => this.startBusRide(intro, body));
+    pickBtn.addEventListener("click", () => this.startBusRide(lockView, body));
 
-    intro.append(headline, copy, pickBtn);
-    body.appendChild(intro);
+    lockView.append(title, pickBtn);
+    body.appendChild(lockView);
     phone.appendChild(body);
-    center.appendChild(phone);
+    handWrap.appendChild(phone);
+    center.appendChild(handWrap);
     screen.appendChild(center);
 
+    // Bottom edge plain text links only (DESIGN.md §4 Start).
+    const bottomLinks = document.createElement("nav");
+    bottomLinks.className = "start-bottom-links";
+    bottomLinks.setAttribute("aria-label", "Other modes and sound");
+
+    const leftLinks = document.createElement("div");
+    leftLinks.className = "start-mode-links";
+
+    const heBtn = document.createElement("button");
+    heBtn.type = "button";
+    heBtn.className = "quiet-link";
+    heBtn.textContent = "He Remembers";
+    heBtn.addEventListener("click", () => {
+      this.audio.unlock();
+      this.onSelectMode("he_remembers");
+    });
+
+    const rushBtn = document.createElement("button");
+    rushBtn.type = "button";
+    rushBtn.className = "quiet-link";
+    rushBtn.textContent = "Rush Hour";
+    rushBtn.addEventListener("click", () => {
+      this.audio.unlock();
+      this.onSelectMode("rush_hour");
+    });
+
+    leftLinks.append(heBtn, rushBtn);
+
+    const soundBtn = document.createElement("button");
+    soundBtn.type = "button";
+    soundBtn.className = "quiet-link";
+    soundBtn.textContent = this.audio.isMuted() ? "Sound: off" : "Sound: on";
+    soundBtn.addEventListener("click", () => {
+      const muted = this.onToggleMute();
+      soundBtn.textContent = muted ? "Sound: off" : "Sound: on";
+    });
+    this.soundLinkEl = soundBtn;
+
+    bottomLinks.append(leftLinks, soundBtn);
+    screen.appendChild(bottomLinks);
     this.root.appendChild(screen);
   }
 
-  private startBusRide(intro: HTMLElement, body: HTMLElement): void {
+  private startBusRide(lockView: HTMLElement, body: HTMLElement): void {
     if (this.started) return;
     this.started = true;
     this.audio.unlock();
     this.audio.startBusAmbience();
-    if (this.muteBtn) {
-      this.muteBtn.textContent = this.audio.isMuted() ? "Sound off" : "Sound on";
+    if (this.soundLinkEl) {
+      this.soundLinkEl.textContent = this.audio.isMuted() ? "Sound: off" : "Sound: on";
     }
-
-    intro.remove();
+    this.phoneEl?.classList.remove("is-lockscreen");
+    this.phoneEl?.classList.add("is-active");
+    lockView.remove();
 
     const feed = document.createElement("div");
     feed.className = "phone-feed";
@@ -232,18 +238,14 @@ export class BusScene {
     body.append(feed, replySlot, promptSlot);
 
     this.addMessage("Amma", this.scenario.ammaMessage, "incoming");
-    this.showReplyChips(["On the way", "Will grab it"]);
+    this.showReplyChips(["Ok, how many?", "On my way"]);
 
     this.schedule(() => {
-      this.addMessage(
-        "SMS",
-        `Recharge of ₹${this.scenario.rechargeAmount} successful.`,
-        "sms",
-      );
+      this.addMessage("SMS", `Recharge of ₹${this.scenario.rechargeAmount} successful.`, "sms");
     }, 2400);
 
     this.schedule(() => {
-      this.addMessage("Deccan Bank", this.scenario.bankMessage, "bank");
+      this.addMessage("Bank", this.scenario.bankMessage, "bank");
     }, 5200);
 
     this.schedule(() => {
@@ -254,19 +256,27 @@ export class BusScene {
     this.schedule(() => this.triggerSnatch(), this.snatchDelayMs);
   }
 
-  private addMessage(sender: string, text: string, kind: "incoming" | "outgoing" | "sms" | "bank"): void {
+  private addMessage(
+    sender: string,
+    text: string,
+    kind: "incoming" | "outgoing" | "sms" | "bank",
+  ): void {
     if (!this.feedEl) return;
     const msg = document.createElement("div");
     msg.className = `msg msg-${kind}`;
 
-    const label = document.createElement("span");
-    label.className = "msg-sender";
-    label.textContent = sender;
+    const head = document.createElement("div");
+    head.className = "msg-head";
+    const who = document.createElement("span");
+    who.textContent = sender;
+    const when = document.createElement("span");
+    when.textContent = formatClock(new Date());
+    head.append(who, when);
 
-    const body = document.createElement("span");
+    const body = document.createElement("div");
     body.textContent = text;
 
-    msg.append(label, body);
+    msg.append(head, body);
     this.feedEl.appendChild(msg);
     this.feedEl.scrollTop = this.feedEl.scrollHeight;
   }
@@ -311,16 +321,16 @@ export class BusScene {
 
     const laterBtn = document.createElement("button");
     laterBtn.type = "button";
-    laterBtn.className = "btn-later";
+    laterBtn.className = "btn-primary btn-later";
     laterBtn.textContent = "Remind me later";
 
     const setupBtn = document.createElement("button");
     setupBtn.type = "button";
     setupBtn.className = "btn-setup-small";
-    setupBtn.textContent = def.setupLabel;
+    setupBtn.textContent = "Set up";
 
     laterBtn.addEventListener("click", () => {
-      const pressedAt = formatClockTime(new Date());
+      const pressedAt = formatClock(new Date());
       this.prompts[def.key] = { setting: def.key, enabled: false, pressedAt };
       this.setup[def.key] = false;
       if (this.promptSlotEl) this.promptSlotEl.innerHTML = "";
@@ -332,7 +342,7 @@ export class BusScene {
       laterBtn.disabled = true;
       setupBtn.disabled = true;
       let remaining = 3;
-      setupBtn.textContent = `Setting up (${remaining}s)…`;
+      setupBtn.textContent = `Saving… (${remaining}s)`;
       this.schedule(() => this.addMessage("Amma", "??", "incoming"), 1100);
 
       this.activeSetupTimer = window.setInterval(() => {
@@ -342,7 +352,7 @@ export class BusScene {
             window.clearInterval(this.activeSetupTimer);
             this.activeSetupTimer = null;
           }
-          const pressedAt = formatClockTime(new Date());
+          const pressedAt = formatClock(new Date());
           this.prompts[def.key] = { setting: def.key, enabled: true, pressedAt };
           this.setup[def.key] = true;
           this.setupDoneCount += 1;
@@ -351,11 +361,7 @@ export class BusScene {
           if (this.setupDoneCount >= 1) {
             for (const p of PROMPTS) {
               if (!this.prompts[p.key] && !this.setup[p.key]) {
-                this.prompts[p.key] = {
-                  setting: p.key,
-                  enabled: false,
-                  pressedAt,
-                };
+                this.prompts[p.key] = { setting: p.key, enabled: false, pressedAt };
               }
             }
             this.schedule(() => this.triggerSnatch(), 1800);
@@ -363,7 +369,7 @@ export class BusScene {
             this.schedule(() => this.showNextPrompt(), 1600);
           }
         } else {
-          setupBtn.textContent = `Setting up (${remaining}s)…`;
+          setupBtn.textContent = `Saving… (${remaining}s)`;
         }
       }, 1000);
     });
@@ -377,21 +383,16 @@ export class BusScene {
     this.snatched = true;
     this.clearTimers();
 
-    const nowClock = formatClockTime(new Date());
+    const nowClock = formatClock(new Date());
     for (const p of PROMPTS) {
       if (!this.prompts[p.key] && !this.setup[p.key]) {
-        this.prompts[p.key] = {
-          setting: p.key,
-          enabled: false,
-          pressedAt: nowClock,
-        };
+        this.prompts[p.key] = { setting: p.key, enabled: false, pressedAt: nowClock };
       }
     }
 
     this.audio.playSnatch();
-    if (this.phoneEl) {
-      this.phoneEl.classList.add("is-snatched");
-    }
+    this.phoneEl?.classList.add("is-snatched");
+    this.screenEl?.classList.add("is-jolted");
 
     window.setTimeout(() => {
       if (this.destroyed) return;
@@ -400,6 +401,6 @@ export class BusScene {
         prompts: { ...this.prompts },
         scenario: this.scenario,
       });
-    }, 680);
+    }, 620);
   }
 }
