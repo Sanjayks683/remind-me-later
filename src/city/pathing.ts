@@ -8,20 +8,22 @@ function open(map: CityMap, x: number, y: number): boolean {
   return !(w && x >= w.x && x < w.x + w.w && y >= w.y && y < w.y + w.h);
 }
 
-function clearLine(map: CityMap, a: Point, b: Point): boolean {
+function clearLine(map: CityMap, a: Point, b: Point, avoid: (x: number, y: number) => boolean): boolean {
   const steps = Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) * 4);
   for (let i = 0; i <= steps; i += 1) {
     const x = a.x + ((b.x - a.x) * i) / steps;
     const y = a.y + ((b.y - a.y) * i) / steps;
     for (const [ox, oy] of [[-0.3, -0.3], [0.3, -0.3], [-0.3, 0.3], [0.3, 0.3]]) {
-      if (!open(map, Math.floor(x + ox), Math.floor(y + oy))) return false;
+      const tx = Math.floor(x + ox);
+      const ty = Math.floor(y + oy);
+      if (!open(map, tx, ty) || avoid(tx, ty)) return false;
     }
   }
   return true;
 }
 
 /** A* over tiles, then straightened so the player doesn't walk in a staircase. */
-export function findPath(map: CityMap, from: Point, to: Point): Point[] {
+export function findPath(map: CityMap, from: Point, to: Point, avoid: (x: number, y: number) => boolean = () => false): Point[] {
   const sx = Math.floor(from.x);
   const sy = Math.floor(from.y);
   let gx = Math.max(0, Math.min(map.cols - 1, Math.floor(to.x)));
@@ -70,7 +72,7 @@ export function findPath(map: CityMap, from: Point, to: Point): Point[] {
         if (dx === 0 && dy === 0) continue;
         const nx = x + dx;
         const ny = y + dy;
-        if (!open(map, nx, ny)) continue;
+        if (!open(map, nx, ny) || avoid(nx, ny)) continue;
         if (dx !== 0 && dy !== 0 && (!open(map, nx, y) || !open(map, x, ny))) continue;
         const next = ny * cols + nx;
         const road = getTile(map, nx, ny) === "road" ? 0.25 : 0;
@@ -98,7 +100,7 @@ export function findPath(map: CityMap, from: Point, to: Point): Point[] {
   while (i < tiles.length) {
     let far = i;
     for (let j = tiles.length - 1; j > i; j -= 1) {
-      if (clearLine(map, anchor, tiles[j])) {
+      if (clearLine(map, anchor, tiles[j], avoid)) {
         far = j;
         break;
       }

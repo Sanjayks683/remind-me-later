@@ -5,9 +5,12 @@ import { findPath } from "../city/pathing";
 import { createProps, resolveWalls, stepProps, type PropBody } from "../city/physics";
 import { createAlleyDog, createVehicles, getSignal, stepTrafficAndDog, type AlleyDog, type Vehicle } from "../city/traffic";
 import { isPlaceLost, renderCityScene } from "../draw/cityRenderer";
-import { beginTelegraph, isHelplineReady, performPlaceAction, stepRun, triggerCodeTrap } from "../rules/engine";
+import { adviceFor, hasJob, recoverablePayment, shopShut } from "../rules/advice";
+import { beginTelegraph, performPlaceAction, stepRun, triggerCodeTrap } from "../rules/engine";
+import { getLegalMoves } from "../rules/moves";
+import { judgeRun } from "../rules/outcome";
 import { getPlaceById, type PlaceDef } from "../rules/places";
-import { MAX_REMOTE_LOCKS, type ActionablePlaceId, type MoveId, type PlaceId, type Run, type Setup } from "../rules/types";
+import { HELPLINE_WINDOW_SECONDS, MAX_REMOTE_LOCKS, type ActionablePlaceId, type MoveId, type PlaceId, type Run, type Setup } from "../rules/types";
 import type { GameAudio } from "../sound/audio";
 import { getStage } from "../stage/shared";
 import type { Packet, Stage } from "../stage/stage";
@@ -18,6 +21,8 @@ import { icon } from "../ui/icons";
 import { createPauseOverlay } from "./pauseOverlay";
 
 export type CitySceneCallbacks = {
+  /** The result is settled, while the last moment is still playing. */
+  onDecided: (run: Run) => void;
   onRunEnded: (run: Run, backdrop: HTMLCanvasElement) => void;
   onRestartNight: () => void;
   onBackToBus: () => void;
@@ -25,7 +30,7 @@ export type CitySceneCallbacks = {
 };
 
 const LOUD_MOVES: MoveId[] = ["send_money", "shop_card", "ask_family", "take_email", "take_chat", "move_sim", "reset_upi"];
-const END_BEAT_SECONDS = 1.9;
+const END_BEAT_SECONDS = 2.8;
 
 export class CityScene {
   private shell: HTMLElement;
@@ -60,6 +65,11 @@ export class CityScene {
   private holding: "use" | "quick" | null = null;
   private holdPlace: ActionablePlaceId | null = null;
   private held = 0;
+  private heldFrom = 0;
+  private heldGuess: ActionablePlaceId | null = null;
+  private wrongQueue = false;
+  private stuck = { x: 0, y: 0, time: 0 };
+  private nextPrefetch = 0;
   private packets: Packet[] = [];
   private lostAt: Partial<Record<PlaceId, number>> = {};
   private lineTimer = 7;
@@ -84,7 +94,9 @@ export class CityScene {
     this.player = createPlayer(start.doorX + 0.5, start.doorY + 0.5);
     this.vehicles = createVehicles(this.map, run.seed, rush);
     this.props = createProps(this.map, rush ? run.seed : 1);
-    this.introLength = run.mode === "seven_nights" && run.night === 1 ? 2.6 : 1.3;
+    // Nights that introduce something new give time to read it. Any key or click moves on.
+    const teaches = run.mode !== "seven_nights" || run.night <= 4;
+    this.introLength = teaches ? 3.4 : 1.6;
     this.intro = this.introLength;
 
     this.root.innerHTML = "";
@@ -145,7 +157,7 @@ export class CityScene {
     const actions = document.createElement("div");
     actions.className = "touch-actions";
     this.quickButton = this.touchButton("message", "Code", "touch-quick", "quick");
-    this.useButton = this.touchButton("run", "Hold", "touch-use", "use");
+    this.useButton = this.touchButton("hold", "Hold", "touch-use", "use");
     actions.append(this.quickButton, this.useButton);
     this.shell.appendChild(actions);
 
@@ -153,9 +165,15 @@ export class CityScene {
     this.resize();
     this.bind();
     this.audio.startCity();
-    this.thief.prefetchDecision(this.run, this.setup, this.pastRoutes);
+    this.thief.prefetch(this.run, this.setup, this.pastRoutes);
     this.last = performance.now();
     this.raf = window.requestAnimationFrame(this.loop);
+  }
+
+  private secondsToBank(): number {
+    const bank = getPlaceById("bank", this.map.places);
+    const held = this.holding === "use" && this.holdPlace === "bank" ? this.held : 0;
+    return Math.max(0, Math.hypot(bank.doorX + 0.5 - this.player.x, bank.doorY + 0.5 - this.player.y) - 1) / 5.2 + bank.holdSeconds - held;
   }
 
   /** Tells the player what he has actually learned about them, from their own saved routes. */
@@ -177,7 +195,7 @@ export class CityScene {
     return `You've started at ${names[place]} ${times} of your last ${firsts.length} nights. He's noticed.`;
   }
 
-  private touchButton(name: "run" | "message", label: string, className: string, kind: "use" | "quick"): HTMLButtonElement {
+  private touchButton(name: "hold" | "message", label: string, className: string, kind: "use" | "quick"): HTMLButtonElement {
     const button = document.createElement("button");
     button.type = "button";
     button.className = className;
@@ -197,7 +215,7 @@ export class CityScene {
 
   private openingLine(): string {
     if (this.run.mode === "seven_nights" && this.run.night === 1) return "He has your phone. Borrow one at the tea stall and lock it.";
-    return "He has your phone, and it's unlocked.";
+    return `He has your phone. Your last recharge was ₹${this.run.rechargeAmount}, if the SIM shop asks.`;
   }
 
   private eventLine(event: Run["rushEvent"]): string {
@@ -215,6 +233,13 @@ export class CityScene {
     this.holding = kind;
     this.holdPlace = near.id as ActionablePlaceId;
     this.held = 0;
+    this.heldFrom = this.run.time;
+    this.heldGuess = this.run.ownerPrediction;
+  }
+
+  /** Lets a reader skip ahead once they've seen the card. */
+  private skipIntro(): void {
+    if (this.intro > 0.5 && this.introLength - this.intro > 0.6) this.intro = 0.5;
   }
 
   private stopHold(kind: "use" | "quick"): void {
@@ -227,13 +252,14 @@ export class CityScene {
     const key = e.key.toLowerCase();
     if (key === "escape") {
       e.preventDefault();
-      this.togglePause();
+      if (!e.repeat) this.togglePause();
       return;
     }
     if (this.paused) return;
     if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(key)) e.preventDefault();
     // Holding a key repeats the event; one press must mean one action.
     if (e.repeat) return;
+    this.skipIntro();
     this.keys.add(key);
     if (key === "e" || key === " ") this.startHold("use");
     else if (key === "q") this.startHold("quick");
@@ -253,6 +279,7 @@ export class CityScene {
 
   private onPointerDown = (e: PointerEvent) => {
     if (this.paused || this.ending !== null) return;
+    this.skipIntro();
     if (e.pointerType === "touch") {
       this.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0, sprint: false };
       this.dragRing.style.left = `${e.clientX}px`;
@@ -276,7 +303,12 @@ export class CityScene {
     const shop = this.map.places.find(
       (p) => p.id !== "bus_stop" && x > p.tileX - 0.4 && x < p.tileX + p.width + 0.4 && y > p.tileY - 2.2 && y < p.tileY + p.height + 0.5,
     );
-    const goal = shop ? { x: shop.doorX + 0.5, y: shop.doorY + (shop.id === "veg_cart" ? 0.5 : 0.7) } : at;
+    let goal = shop ? { x: shop.doorX + 0.5, y: shop.doorY + (shop.id === "veg_cart" ? 0.5 : 0.7) } : at;
+    if (shop?.id === "sim_shop") {
+      // Clicking a price walks to that counter.
+      const counter = Math.max(0, Math.min(2, Math.floor(((x - shop.tileX) / shop.width) * 3)));
+      goal = { x: shop.tileX + (shop.width * (counter + 0.5)) / 3, y: shop.doorY + 0.7 };
+    }
     this.player.path = findPath(this.map, this.player, goal);
   };
 
@@ -358,10 +390,12 @@ export class CityScene {
         onBackToBus: () => this.callbacks.onBackToBus(),
       });
       this.shell.appendChild(this.pauseEl);
+      this.hud.root.inert = true;
       this.pauseEl.querySelector("button")?.focus();
     } else {
       this.pauseEl?.remove();
       this.pauseEl = null;
+      this.hud.root.inert = false;
       this.audio.duck(false);
       this.last = performance.now();
     }
@@ -373,52 +407,44 @@ export class CityScene {
   }
 
   private quickAvailable(place: PlaceDef): boolean {
-    if (!place.supportsCodeTrap) return false;
-    if (place.id === "sim_shop") return this.run.sim !== "blocked";
-    if (place.id === "bank") return !this.run.bankFrozen;
-    return this.run.email !== "safe" && this.worthVisiting("cyber_cafe");
+    return place.supportsCodeTrap && this.run.sim !== "blocked" && hasJob(place.id as ActionablePlaceId, this.run, this.setup);
   }
 
-  /** Whether going there could still help. Jobs that can't be done any more leave the map. */
-  private worthVisiting(id: ActionablePlaceId): boolean {
+  /** Markers show jobs still worth doing and jobs already done. Anything else leaves the map. */
+  private onMap(id: ActionablePlaceId): boolean {
     const run = this.run;
-    const been = run.visitedPlaces.includes(id);
-    switch (id) {
-      case "tea_stall":
-        return run.phoneLocked || (!(been && !this.setup.theftProtection) && run.sim !== "blocked" && run.locksUsed < MAX_REMOTE_LOCKS);
-      case "cyber_cafe":
-        return run.email === "safe" || !(been && !this.setup.paperCodes);
-      case "veg_cart":
-        return run.chat === "his" && !run.hasItem && !run.familyWarned;
-      case "helpline":
-        return isHelplineReady(run);
-      default:
-        return true;
-    }
+    const done = (id === "tea_stall" && (run.phoneLocked || run.lockWaiting)) || (id === "sim_shop" && run.sim === "blocked") || (id === "bank" && run.bankFrozen) || (id === "cyber_cafe" && run.email === "safe") || (id === "home" && run.familyWarned);
+    return done || hasJob(id, run, this.setup);
+  }
+
+  private secondsLeftToReport(): number {
+    const payment = recoverablePayment(this.run);
+    return payment ? Math.ceil(HELPLINE_WINDOW_SECONDS - (this.run.time - payment.time)) : 0;
   }
 
   private actionFor(place: PlaceDef): string | null {
     const run = this.run;
-    if ((place.id === "tea_stall" || place.id === "cyber_cafe") && !this.worthVisiting(place.id)) return null;
+    if (place.id === "bus_stop") return null;
+    // A report that was started in time may finish after the window closes.
+    const finishing = place.id === "helpline" && this.holding === "use" && recoverablePayment(run, this.heldFrom);
+    if (!finishing && place.id !== "veg_cart" && !hasJob(place.id, run, this.setup)) return null;
     switch (place.id) {
       case "tea_stall":
-        return run.phoneLocked || run.lockWaiting ? null : "Lock your phone";
-      case "sim_shop": {
-        if (run.sim === "blocked" || run.time < run.simWrongCooldownUntil) return null;
-        return `Queue at ₹${run.simCounters[this.counterFocus ?? 1]}`;
-      }
+        return "Lock your phone";
+      case "sim_shop":
+        return shopShut(run) > 0 ? null : `Queue at ₹${run.simCounters[this.counterFocus ?? 1]}`;
       case "bank":
-        return run.bankFrozen ? null : "Freeze the account";
+        return "Freeze the account";
       case "cyber_cafe":
-        return run.email === "safe" ? null : "Use backup codes";
+        return "Use backup codes";
       case "veg_cart":
         return run.hasItem ? null : `Take the ${run.item}`;
       case "home":
-        return run.familyWarned ? null : "Warn Amma";
-      case "helpline":
-        return isHelplineReady(run) ? "Report the last payment" : null;
-      default:
-        return null;
+        return "Warn Amma";
+      case "helpline": {
+        const payment = recoverablePayment(run, finishing ? this.heldFrom : run.time);
+        return payment ? `Get ₹${payment.amount.toLocaleString("en-IN")} back` : null;
+      }
     }
   }
 
@@ -428,9 +454,12 @@ export class CityScene {
       case "tea_stall":
         if (run.phoneLocked) return "Your phone is locked";
         if (run.lockWaiting) return "The lock is waiting for him";
-        return run.sim === "blocked" ? "Can't lock it with the SIM blocked" : "Your phone can't be locked. Try the SIM shop.";
+        if (run.sim === "blocked") return "Can't lock it with the SIM blocked";
+        if (run.sim === "moved") return "Can't lock it. He took your SIM out";
+        if (run.locksUsed >= MAX_REMOTE_LOCKS) return "You've used both locks for today";
+        return "Your phone can't be locked. Try the SIM shop.";
       case "sim_shop":
-        return run.sim === "blocked" ? "Your SIM is blocked" : "Shutter's down. Wait a moment.";
+        return run.sim === "blocked" ? "Your SIM is blocked" : `Shutter's down. Opens in ${Math.ceil(shopShut(run))}s`;
       case "bank":
         return "The account is frozen";
       case "cyber_cafe":
@@ -440,8 +469,15 @@ export class CityScene {
       case "home":
         return "Amma knows it's not you";
       default:
-        return "No payment to report yet";
+        return "No recent payment to report";
     }
+  }
+
+  private hintFor(place: PlaceDef): string | undefined {
+    if (place.id === "helpline") return `${this.secondsLeftToReport()}s left to report it`;
+    if (place.id !== "sim_shop") return undefined;
+    const met = this.run.mode === "seven_nights" && this.run.night === 1 && !this.wrongQueue;
+    return met ? "Is that your last recharge? If so" : `You last recharged ₹${this.run.rechargeAmount}`;
   }
 
   private view(place: PlaceDef | null): PromptView {
@@ -450,7 +486,7 @@ export class CityScene {
     const shop = place.id === "home" ? "Home" : place.name;
     return {
       title: action ? shop : this.idleTitle(place),
-      hint: place.id === "sim_shop" ? "Is that your last recharge? If so" : undefined,
+      hint: this.hintFor(place),
       action,
       seconds: place.holdSeconds,
       progress: this.holding === "use" && this.holdPlace === place.id ? this.held / place.holdSeconds : 0,
@@ -462,7 +498,9 @@ export class CityScene {
 
   private finishUse(id: ActionablePlaceId): void {
     const queueIndex = id === "sim_shop" ? (this.counterFocus ?? this.run.simRechargeIndex) : undefined;
-    const result = performPlaceAction(this.run, this.setup, id, { queueIndex });
+    const result = performPlaceAction(this.run, this.setup, id, { queueIndex, startedAt: this.heldFrom, guess: this.heldGuess });
+    if (id === "sim_shop" && !result.ok) this.wrongQueue = true;
+    if (result.prediction === "hit" || result.prediction === "miss") this.hud.guess(result.prediction);
     this.holding = null;
     this.held = 0;
     if (result.ok) this.audio.playBuildingSecured();
@@ -477,12 +515,14 @@ export class CityScene {
   private finishQuick(id: ActionablePlaceId): void {
     this.holding = null;
     this.held = 0;
-    triggerCodeTrap(this.run, id);
+    const { delivered, message } = triggerCodeTrap(this.run, this.setup, id);
     this.trapKnown = true;
-    this.packets.push({ from: id, age: 0, life: 1.1 });
-    this.audio.playFarMessageTone();
-    this.stage?.shake(0.4);
-    this.say("Code sent to your number. He has your number.", "bad", 4.8);
+    if (delivered) {
+      this.packets.push({ from: id, age: 0, life: 1.1 });
+      this.audio.playFarMessageTone();
+      this.stage?.shake(0.4);
+    } else this.audio.playRefused();
+    this.say(message, delivered ? "bad" : "normal", 4.8);
   }
 
   private beginEnding(): void {
@@ -491,9 +531,10 @@ export class CityScene {
     this.audio.stopCableHum();
     this.holding = null;
     this.player.path.length = 0;
-    const won = this.run.endReason === "locked_out";
-    this.say(won ? "Locked out. He's left with a torch and a calculator." : "His battery died. So did your evening.", won ? "good" : "bad", 9);
+    const { won, spoken } = judgeRun(this.run);
+    this.say(spoken, won ? "good" : "bad", 9);
     this.audio.playEnding(won);
+    this.callbacks.onDecided(this.run);
   }
 
   private async decide(): Promise<void> {
@@ -524,12 +565,16 @@ export class CityScene {
       }
       if (done) this.say(done.detail, this.run.lastPaymentFailed || this.run.phoneLocked ? "good" : "bad", 3.6);
     }
-    if (out.completedMove || this.run.thiefPhase === "acting") this.thief.prefetchDecision(this.run, this.setup, this.pastRoutes);
+    // Ask about his next choice shortly before he needs it, and again if the player changes the situation.
+    if (this.run.thiefPhase === "acting" && this.run.activeMoveRemaining < 3.2 && this.clock >= this.nextPrefetch) {
+      this.nextPrefetch = this.clock + 0.3;
+      this.thief.prefetchAfter(this.run, this.setup, this.pastRoutes);
+    }
     if (this.run.ended) this.beginEnding();
   }
 
   private stepWorld(dt: number): PlaceDef | null {
-    const controllable = this.ending === null && this.intro < this.introLength * 0.55;
+    const controllable = this.ending === null && (this.intro < this.introLength * 0.75 || this.keys.size > 0);
     let dx = this.drag?.dx ?? 0;
     let dy = this.drag?.dy ?? 0;
     if (this.keys.has("w") || this.keys.has("arrowup")) dy -= 1;
@@ -561,6 +606,7 @@ export class CityScene {
       if (speed > 0.6 && this.player.stumbleRemaining <= 0) this.audio.playStep(this.player.sprinting ? 1 : 0.6);
     }
 
+    this.unstick();
     const near = findNearbyPlace(this.map, this.player.x, this.player.y);
     if (near?.id === "sim_shop") {
       const rel = (this.player.x - near.tileX) / near.width;
@@ -580,25 +626,37 @@ export class CityScene {
     return near;
   }
 
+  /** Walking somewhere but getting nowhere means something is parked in the way, so plan around it. */
+  private unstick(): void {
+    const { player } = this;
+    const moved = Math.hypot(player.x - this.stuck.x, player.y - this.stuck.y);
+    if (player.path.length === 0 || player.stumbleRemaining > 0 || moved > 0.25) {
+      this.stuck = { x: player.x, y: player.y, time: this.clock };
+      return;
+    }
+    if (this.clock - this.stuck.time < 0.45) return;
+    this.stuck.time = this.clock;
+    const goal = player.path[player.path.length - 1];
+    const parked = (tx: number, ty: number) =>
+      this.vehicles.some((v) => {
+        const hx = (v.axis === "h" ? v.length : v.width) / 2 + 0.3;
+        const hy = (v.axis === "h" ? v.width : v.length) / 2 + 0.3;
+        return tx + 1 > v.x - hx && tx < v.x + hx && ty + 1 > v.y - hy && ty < v.y + hy;
+      });
+    const around = findPath(this.map, player, goal, parked);
+    if (around.length > 0) player.path = around;
+  }
+
   private loop = (ts: number): void => {
     if (this.destroyed) return;
     this.raf = window.requestAnimationFrame(this.loop);
-    const real = Math.min(0.05, Math.max(0.001, (ts - this.last) / 1000));
+    // On a slow computer the world still runs at full speed, in several small steps per picture.
+    const real = Math.min(0.25, Math.max(0.001, (ts - this.last) / 1000));
     this.last = ts;
     if (this.paused) return;
-    // The last moment plays slowly so the player sees what decided it.
-    const dt = this.ending !== null && !this.reducedMotion ? real * 0.28 : real;
-    this.clock += dt;
-
-    if (this.intro > 0) {
-      this.intro = Math.max(0, this.intro - real);
-      if (this.intro < this.introLength * 0.3) this.hud.hideCard();
-      if (this.intro === 0) void this.decide();
-    } else if (this.ending === null) this.stepRules(dt);
-
-    const near = this.stepWorld(dt);
-    for (const p of this.packets) p.age += dt;
-    this.packets = this.packets.filter((p) => p.age < p.life);
+    const steps = Math.ceil(real / 0.05);
+    let near: PlaceDef | null = null;
+    for (let i = 0; i < steps; i += 1) near = this.advance(real / steps);
 
     if (this.lineTimer > 0 && this.ending === null) {
       this.lineTimer -= real;
@@ -620,6 +678,22 @@ export class CityScene {
       }
     }
   };
+
+  private advance(real: number): PlaceDef | null {
+    // The last moment plays slowly so the player sees what decided it.
+    const dt = this.ending !== null && !this.reducedMotion ? real * 0.28 : real;
+    this.clock += dt;
+    if (this.intro > 0) {
+      this.intro = Math.max(0, this.intro - real);
+      if (this.intro < Math.min(0.9, this.introLength * 0.4)) this.hud.hideCard();
+      if (this.intro === 0) void this.decide();
+    } else if (this.ending === null) this.stepRules(dt);
+
+    const near = this.stepWorld(dt);
+    for (const p of this.packets) p.age += dt;
+    this.packets = this.packets.filter((p) => p.age < p.life);
+    return near;
+  }
 
   private draw(near: PlaceDef | null, real: number): void {
     let project: (id: PlaceId) => ScreenPoint | null;
@@ -688,7 +762,12 @@ export class CityScene {
       },
       near: near?.id ?? null,
       lost: (id) => isPlaceLost(this.run, id),
-      can: (id) => this.worthVisiting(id),
+      can: (id) => this.onMap(id),
+      advice: this.run.activeMove ? adviceFor(this.run.activeMove, this.run, this.setup, this.secondsToBank()) : "",
+      reportIn: this.secondsLeftToReport(),
+      busy: this.holding !== null,
+      over: this.ending !== null,
+      cornered: getLegalMoves(this.run, this.setup).length === 0,
       prompt,
       promptAt: playerAt ? { ...playerAt, y: playerAt.y + 58 } : null,
       player: playerAt,

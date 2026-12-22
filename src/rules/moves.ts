@@ -47,7 +47,8 @@ export function getLegalMoves(run: Run, setup: Setup): MoveId[] {
     moves.push("read_messages");
   }
 
-  if (run.email === "yours" && (!run.phoneLocked || readable)) {
+  // Everything that reaches a bank, an inbox or Amma needs a connection.
+  if (run.online && run.email === "yours" && (!run.phoneLocked || readable)) {
     moves.push("take_email");
   }
 
@@ -55,7 +56,7 @@ export function getLegalMoves(run: Run, setup: Setup): MoveId[] {
     moves.push("take_chat");
   }
 
-  if (run.chat === "his" && !run.familyWarned && run.familyAsks < MAX_FAMILY_ASKS) {
+  if (run.online && run.chat === "his" && !run.familyWarned && run.familyAsks < MAX_FAMILY_ASKS) {
     moves.push("ask_family");
   }
 
@@ -68,11 +69,11 @@ export function getLegalMoves(run: Run, setup: Setup): MoveId[] {
     moves.push("reset_upi");
   }
 
-  if (run.upi === "his" && !run.bankFrozen && run.money > 0) {
+  if (run.online && run.upi === "his" && !run.bankFrozen && run.money > 0) {
     moves.push("send_money");
   }
 
-  if ((!run.phoneLocked || run.email === "his") && !run.bankFrozen && run.money > 0) {
+  if (run.online && (!run.phoneLocked || run.email === "his") && !run.bankFrozen && run.money > 0) {
     moves.push("shop_card");
   }
 

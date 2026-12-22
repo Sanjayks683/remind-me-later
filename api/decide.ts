@@ -276,7 +276,8 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
   try {
     const ai = new GoogleGenAI({
       apiKey,
-      httpOptions: { apiVersion: "v1beta", timeout: 3500 },
+      // No retries: the game asks the local thief instead of waiting.
+      httpOptions: { apiVersion: "v1beta", timeout: 3500, retryOptions: { attempts: 1 } },
     });
 
     const result = await ai.decisions.create({

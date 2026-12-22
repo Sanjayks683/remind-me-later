@@ -4,11 +4,12 @@ import { pickHandwrittenOpening } from "./replay/fallbacks";
 import {
   loadProgress,
   recordFinishedRun,
-  resetSevenNights,
+  restartStory,
   saveProgress,
 } from "./replay/storage";
 import { createRun } from "./rules/engine";
 import { dailySeed } from "./rules/rng";
+import { judgeRun } from "./rules/outcome";
 import type {
   BusScenario,
   ModeId,
@@ -23,7 +24,7 @@ import { CityScene } from "./scenes/cityScene";
 import { ReceiptScene } from "./scenes/receiptScene";
 import { GameAudio } from "./sound/audio";
 import { prepareCity } from "./stage/shared";
-import { ThiefClient } from "./thief/client";
+import { ThiefClient, type Review } from "./thief/client";
 
 type ActiveScene = BusScene | CityScene | ReceiptScene | null;
 
@@ -44,6 +45,8 @@ let currentPrompts: Partial<Record<SettingKey, PromptDecision>> = {};
 let currentScenario: BusScenario = pickHandwrittenOpening(Date.now());
 let currentSeed = Date.now();
 let launchTicket = 0;
+/** Requested while the ending plays, so it is usually ready when the receipt prints. */
+let pendingReview: Promise<Review> | null = null;
 
 function disposeScene(): void {
   if (currentScene) {
@@ -63,7 +66,7 @@ function toggleMute(): boolean {
 function startBusOpening(): void {
   launchTicket += 1;
   disposeScene();
-  thiefClient.resetTelemetry();
+  thiefClient.beginRun();
   currentSeed = Math.floor(Date.now() % 1000000);
   currentSetup = { ...progress.sevenNightsSetup };
   currentPrompts = {};
@@ -75,21 +78,21 @@ function startBusOpening(): void {
     setup: currentSetup,
     seed: currentSeed,
     night: progress.sevenNightsNight,
-    onStart: () => thiefClient.warm(),
+    nightsWon: progress.nightsWon.length,
+    streak: progress.streak,
+    bestToday: progress.bestRushMoney,
+    onStart: () => thiefClient.warm("seven_nights", progress.sevenNightsNight, currentSetup, progress.pastRoutes),
     onComplete: (outcome) => {
       currentSetup = outcome.setup;
       currentPrompts = outcome.prompts;
       currentScenario = outcome.scenario;
-      progress.sevenNightsSetup = { ...currentSetup };
-      saveProgress(progress);
+      // Credit the messages that were really shown, not a reply that came in too late.
+      thiefClient.telemetry.openingSource = outcome.scenario.source;
       launchCityRun("seven_nights", progress.sevenNightsNight, currentSetup, currentScenario);
     },
     onSelectMode: (mode) => startMode(mode),
     onStartOver: () => {
-      const muted = progress.muted;
-      progress = resetSevenNights();
-      progress.muted = muted;
-      saveProgress(progress);
+      progress = restartStory(progress);
       startBusOpening();
     },
     onToggleMute: toggleMute,
@@ -131,6 +134,7 @@ function enterCity(
   seedOverride?: number,
 ): void {
   disposeScene();
+  pendingReview = null;
   const seed = seedOverride ?? Math.floor(Date.now() % 1000000);
   currentSeed = seed;
   currentSetup = { ...setup };
@@ -153,10 +157,13 @@ function enterCity(
     thiefClient,
     audio,
     {
+      onDecided: (finishedRun) => {
+        pendingReview = askForReview(finishedRun);
+      },
       onRunEnded: (finishedRun, backdropCanvas) =>
         showReceipt(finishedRun, currentSetup, backdropCanvas),
       onRestartNight: () => {
-        thiefClient.resetTelemetry();
+        thiefClient.beginRun();
         launchCityRun(mode, night, setup, scenario, seedOverride);
       },
       onBackToBus: () => startBusOpening(),
@@ -171,7 +178,7 @@ function showReceipt(
   backdropCanvas: HTMLCanvasElement,
 ): void {
   disposeScene();
-  progress = recordFinishedRun(run.mode, run.routeTaken, run.money, run.familyLoss);
+  progress = recordFinishedRun(progress, run, setup);
 
   const receipt = new ReceiptScene(
     sceneContainer,
@@ -180,7 +187,12 @@ function showReceipt(
     setup,
     thiefClient.telemetry,
     audio,
+    { nightsWon: progress.nightsWon, streak: progress.streak, bestToday: progress.bestRushMoney },
     {
+      onStartOver() {
+        progress = restartStory(progress);
+        startBusOpening();
+      },
       onNextRun(chosenFix) {
         if (run.mode === "seven_nights") {
           const updatedSetup: Setup = chosenFix
@@ -190,12 +202,12 @@ function showReceipt(
           const nextNight = run.night < 7 ? run.night + 1 : 7;
           progress.sevenNightsNight = nextNight;
           saveProgress(progress);
-          thiefClient.resetTelemetry();
+          thiefClient.beginRun();
           audio.unlock();
           audio.playSnatch();
           launchCityRun("seven_nights", nextNight, updatedSetup, currentScenario);
         } else if (run.mode === "he_remembers") {
-          thiefClient.resetTelemetry();
+          thiefClient.beginRun();
           audio.unlock();
           launchCityRun(
             "he_remembers",
@@ -204,7 +216,7 @@ function showReceipt(
             pickHandwrittenOpening(Date.now()),
           );
         } else {
-          thiefClient.resetTelemetry();
+          thiefClient.beginRun();
           audio.unlock();
           const seed = dailySeed();
           launchCityRun(
@@ -221,42 +233,48 @@ function showReceipt(
   );
   currentScene = receipt;
 
-  void measureLaterCosts(run.seed, run.mode, setup, run.routeTaken, 300, run.night).then((costs) => {
-    // No setting can have cost more than was actually lost tonight.
-    const lost = run.startingMoney - run.money + run.familyLoss;
-    const capped = costs.map((c) => (c.moneyDelta > lost ? { ...c, moneyDelta: lost, costDisplay: `₹${lost.toLocaleString("en-IN")}` } : c));
-    if (currentScene === receipt) receipt.setCosts(capped);
-  });
+  if (run.mode === "seven_nights") {
+    const { stolen } = judgeRun(run);
+    void measureLaterCosts({ seed: run.seed, mode: run.mode, night: run.night, setup, actions: run.actions }).then((costs) => {
+      // An average over many replays can exceed tonight's real loss, which would make no sense on a receipt.
+      if (currentScene === receipt) receipt.setCosts(costs.map((c) => ({ ...c, moneyDelta: Math.min(c.moneyDelta, stolen) })));
+    });
+  }
 
+  void (pendingReview ?? askForReview(run)).then((review) => {
+    if (currentScene === receipt) receipt.setReview(review);
+  });
+  pendingReview = null;
+}
+
+function askForReview(run: Run): Promise<Review> {
   const movesCompleted: MoveId[] = run.log
     .filter((ev) => ev.kind === "thief_move_done" && ev.move)
     .map((ev) => ev.move as MoveId);
 
-  void thiefClient
-    .fetchReview(
-      {
-        endReason: run.endReason ?? "battery_dead",
-        money: run.money,
-        startingMoney: run.startingMoney,
-        familyLoss: run.familyLoss,
-        codesSentToThief: run.codesSentToThief,
-        phoneLocked: run.phoneLocked,
-        simBlocked: run.sim === "blocked",
-        bankFrozen: run.bankFrozen,
-        familyWarned: run.familyWarned,
-        item: run.item,
-        predictionsCorrect: run.predictionsCorrect,
-        movesCompleted,
-      },
-      run.seed,
-    )
-    .then((review) => {
-      if (currentScene === receipt) receipt.setReview(review);
-    });
+  return thiefClient.fetchReview(
+    {
+      endReason: run.endReason ?? "battery_dead",
+      money: run.money,
+      startingMoney: run.startingMoney,
+      familyLoss: run.familyLoss,
+      codesSentToThief: run.codesSentToThief,
+      phoneLocked: run.phoneLocked,
+      timesLocked: run.locksUsed,
+      pinGuessed: movesCompleted.includes("guess_pin"),
+      simBlocked: run.sim === "blocked",
+      bankFrozen: run.bankFrozen,
+      familyWarned: run.familyWarned,
+      item: run.item,
+      predictionsCorrect: run.predictionsCorrect,
+      movesCompleted,
+    },
+    run.seed,
+  );
 }
 
 function startMode(mode: ModeId): void {
-  thiefClient.resetTelemetry();
+  thiefClient.beginRun();
   if (mode === "seven_nights") {
     startBusOpening();
     return;

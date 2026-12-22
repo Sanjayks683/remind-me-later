@@ -130,6 +130,8 @@ export type ReviewInput = {
   familyLoss: number;
   codesSentToThief: number;
   phoneLocked: boolean;
+  timesLocked: number;
+  pinGuessed: boolean;
   simBlocked: boolean;
   bankFrozen: boolean;
   familyWarned: boolean;
@@ -151,8 +153,9 @@ export function pickHandwrittenReview(
   const good = stolen >= 20000;
   // Every line is tied to something that really happened, so the review never contradicts the receipt.
   const lines: Array<[boolean, string]> = [
-    [input.phoneLocked && !good, "The phone locked itself in my hand."],
-    [!input.phoneLocked && good, "Left unlocked, as if they were expecting me."],
+    [input.timesLocked > 0 && !input.pinGuessed, "The phone locked itself in my hand."],
+    [input.pinGuessed, "It locked itself, so I had to guess the PIN. Birthday, obviously."],
+    [input.timesLocked === 0 && good, "Left unlocked, as if they were expecting me."],
     [input.simBlocked && !good, "Then the SIM died."],
     [input.bankFrozen && !good, "The bank froze before I finished typing."],
     [input.familyLoss > 0, `His mother sent ₹${input.familyLoss.toLocaleString("en-IN")} and told me to eat properly.`],

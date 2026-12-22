@@ -565,6 +565,10 @@ svg {
   font-size: 16px;
 }
 
+.reply span {
+  white-space: nowrap;
+}
+
 .reply:hover {
   border-color: var(--pale);
 }
@@ -871,6 +875,71 @@ svg {
     opacity: 0;
     transform: translateY(26px);
   }
+}
+
+.hud-guess {
+  position: absolute;
+  top: 104px;
+  left: 50%;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  padding: 7px 16px;
+  background: var(--plate);
+  font-weight: 600;
+  text-align: center;
+  transform: translateX(-50%);
+  transition: opacity 240ms ease;
+}
+
+.hud-guess.is-hit {
+  color: var(--attack-text);
+}
+
+.hud-guess.is-miss {
+  color: var(--safe);
+}
+
+.hud-guess.is-gone {
+  opacity: 0;
+}
+
+.has-prompt .hud-help {
+  opacity: 0;
+}
+
+/* While you're holding, everything far away steps back. */
+.is-busy .marker.is-off {
+  opacity: 0.28;
+}
+
+.hud-mind.is-over {
+  opacity: 0;
+}
+
+.pinned {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 18px;
+  background: #0a1825;
+  font-size: 15px;
+}
+
+.pinned .icon {
+  color: var(--window);
+}
+
+.verdict-note {
+  margin-top: -10px;
+  color: #c3d0da;
+}
+
+.quiet-btn:disabled {
+  opacity: 0.45;
+}
+
+.quiet-btn:disabled:hover span {
+  text-decoration: none;
 }
 
 /* What he is thinking */
@@ -1733,16 +1802,29 @@ svg {
     display: flex;
   }
 
-  .hud-help,
   .hud-prompt .hold .keycap {
     display: none;
   }
 }
 
 @media (max-width: 1120px) {
+  /* Speech moves to the top, clear of the thief's panel and the prompts below. */
   .hud-line {
-    max-width: calc(100vw - 40px);
-    bottom: 176px;
+    top: 100px;
+    bottom: auto;
+    width: calc(100vw - 40px);
+    max-width: 620px;
+  }
+
+  .hud-guess {
+    top: 164px;
+  }
+}
+
+@media (max-width: 1250px) {
+  .hud-help {
+    top: 50%;
+    bottom: auto;
   }
 }
 
@@ -1836,21 +1918,27 @@ svg {
     padding: 10px 12px 12px;
   }
 
-  .mind-row:nth-child(3) {
-    display: none;
-  }
-
   .mind-row.is-live {
     font-size: 16px;
   }
 
   .hud-line {
-    bottom: 168px;
-    font-size: 19px;
+    top: 68px;
+    font-size: 18px;
+  }
+
+  .hud-guess {
+    top: 120px;
+    font-size: 15px;
   }
 
   .prompt-copy b {
     font-size: 17px;
+  }
+
+  .touch-actions {
+    flex-direction: column;
+    align-items: center;
   }
 
   .pause-panel h2 {
@@ -1865,6 +1953,266 @@ svg {
 @media (max-height: 640px) and (min-width: 861px) {
   .hud-help {
     bottom: 84px;
+  }
+}
+
+/* Small phones: the decision and the conversation both have to fit */
+@media (max-height: 720px) and (max-width: 719px) {
+  .chat-head {
+    padding: 5px 16px 7px;
+  }
+
+  .face {
+    width: 34px;
+    height: 34px;
+    font-size: 18px;
+  }
+
+  .chat-feed {
+    padding-top: 8px;
+  }
+
+  .chat-replies {
+    gap: 6px;
+    padding: 2px 10px 8px;
+  }
+
+  .reply {
+    gap: 6px;
+    padding: 0 10px;
+    font-size: 15px;
+  }
+
+  .bubble {
+    padding: 7px 11px;
+    font-size: 16px;
+  }
+
+  .sheet {
+    gap: 5px;
+    padding: 14px 18px 8px;
+  }
+
+  .sheet-head {
+    font-size: 18px;
+  }
+
+  .sheet p {
+    font-size: 15px;
+    line-height: 1.35;
+  }
+
+  .sheet-later {
+    min-height: 50px;
+    margin-top: 3px;
+  }
+}
+
+/* With a prompt open on a small screen, distant markers keep only their icon. */
+@media (max-width: 719px), (max-height: 520px) {
+  .has-prompt .marker.is-off:not(.is-hot) .marker-text {
+    display: none;
+  }
+}
+
+/* A phone held sideways */
+@media (max-height: 520px) {
+  .bus {
+    grid-template-columns: 1fr 250px;
+    align-content: center;
+  }
+
+  .start-copy {
+    order: 0;
+    padding: 14px 16px 14px 26px;
+  }
+
+  .start-copy h1 {
+    font-size: 46px;
+  }
+
+  .start-copy > p {
+    margin: 8px 0 12px;
+    font-size: 16px;
+  }
+
+  .start-copy .start-night {
+    margin-top: 6px;
+    font-size: 15px;
+  }
+
+  .start-menu {
+    margin-top: 6px;
+    gap: 0 18px;
+  }
+
+  .sign-btn {
+    width: auto;
+    min-height: 54px;
+  }
+
+  .sign-btn-face {
+    min-height: 50px;
+    font-size: 18px;
+  }
+
+  .phone-rig {
+    position: relative;
+    top: auto;
+    right: auto;
+    transform: none;
+  }
+
+  .phone {
+    width: 210px;
+    height: calc(100dvh - 40px);
+    border-radius: 34px;
+  }
+
+  .phone-glass {
+    border-radius: 27px;
+  }
+
+  .phone-status {
+    padding: 9px 18px 5px;
+  }
+
+  .phone-camera {
+    top: 9px;
+  }
+
+  .lock {
+    padding: 12px 10px;
+  }
+
+  .lock-time {
+    font-size: 54px;
+  }
+
+  .is-riding .phone-rig {
+    position: absolute;
+    inset: 0;
+    transform: none;
+  }
+
+  .is-riding .phone {
+    width: min(740px, calc(100vw - 20px));
+    height: calc(100dvh - 14px);
+  }
+
+  /* Conversation on the left, the decision on the right, both always in view. */
+  .is-riding .phone-body {
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.06fr);
+  }
+
+  .is-riding .phone-body > * {
+    grid-column: 1;
+  }
+
+  .is-riding .phone-body > .sheet-slot {
+    display: grid;
+    grid-row: 1 / -1;
+    grid-column: 2;
+    align-items: end;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .sheet {
+    gap: 5px;
+    padding: 14px 16px 10px;
+    border-radius: 22px 0 0;
+  }
+
+  .sheet-head {
+    font-size: 18px;
+  }
+
+  .sheet p {
+    font-size: 15px;
+    line-height: 1.35;
+  }
+
+  .sheet-later {
+    min-height: 48px;
+  }
+
+  .hud-line {
+    top: 14px;
+    width: calc(100vw - 470px);
+    font-size: 17px;
+  }
+
+  .hud-guess {
+    top: 78px;
+  }
+
+  .hud-phone span,
+  .hud-money > span:not(.money-delta) {
+    display: none;
+  }
+
+  .hud-phone strong,
+  .hud-money strong {
+    font-size: 19px;
+  }
+
+  .hud-phone {
+    gap: 8px;
+    padding: 5px 13px 5px 9px;
+  }
+
+  .hud-phone svg {
+    width: 20px;
+    height: 34px;
+  }
+
+  .hud-money {
+    min-width: 0;
+    padding: 11px 13px 10px;
+  }
+
+  .hud-mind {
+    bottom: 10px;
+    width: 268px;
+    padding: 9px 13px 10px;
+  }
+
+  .hud-mind-rows {
+    gap: 5px;
+    margin-top: 5px;
+  }
+
+  .hud-help {
+    top: auto;
+    bottom: 14px;
+    left: calc(50% + 100px);
+    font-size: 15px;
+  }
+
+  .touch-actions {
+    flex-direction: row;
+    align-items: flex-end;
+    bottom: 14px;
+  }
+
+  .prompt-main,
+  .prompt-quick {
+    min-height: 50px;
+  }
+
+  .hold {
+    transform: scale(0.82);
+  }
+
+  .pause-panel {
+    gap: 8px;
+  }
+
+  .pause-panel h2 {
+    font-size: 42px;
   }
 }
 

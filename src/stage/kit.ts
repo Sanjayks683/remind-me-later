@@ -174,6 +174,9 @@ export function disposeTree(root: THREE.Object3D): void {
   root.traverse((node) => {
     const mesh = node as THREE.Mesh;
     mesh.geometry?.dispose();
+    // A reflector owns a render target that disposing its material leaves behind.
+    const owner = node as unknown as { isReflector?: boolean; dispose?: () => void };
+    if (owner.isReflector) owner.dispose?.();
     const materials = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
     for (const m of materials) {
       for (const value of Object.values(m)) if (value instanceof THREE.Texture) value.dispose();

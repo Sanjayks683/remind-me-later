@@ -1,6 +1,7 @@
 import type { SettingCostResult } from "../replay/counterfactual";
 import type { AiTelemetry } from "../thief/client";
-import type { Run, SettingKey, Setup } from "../rules/types";
+import { judgeRun } from "../rules/outcome";
+import { MOVE_LABELS, type Run, type SettingKey, type Setup } from "../rules/types";
 import type { GameAudio } from "../sound/audio";
 import { iconMarkup, quietButton, signButton, type IconName } from "../ui/icons";
 import { streetTime } from "../ui/storyClock";
@@ -9,12 +10,14 @@ import { behindTheScenes } from "./pauseOverlay";
 export type ReceiptCallbacks = {
   onNextRun: (chosenFix: SettingKey | null) => void;
   onBackToBus: () => void;
+  onStartOver: () => void;
 };
+
+export type Standing = { nightsWon: number[]; streak: number; bestToday: number };
 
 type ReceiptLine = {
   left: string;
   right?: string;
-  sub?: string;
   tone?: "normal" | "bad" | "good" | "bold" | "divider";
 };
 
@@ -25,149 +28,134 @@ function formatDuration(sec: number): string {
   return `${m}:${String(r).padStart(2, "0")}`;
 }
 
-function buildReceiptLines(
-  run: Run,
-  setup: Setup,
-  costs: SettingCostResult[] | null,
-): ReceiptLine[] {
-  const now = new Date();
-  const stamp = `${String(now.getDate()).padStart(2, "0")}-${String(now.getMonth() + 1).padStart(2, "0")}-${now.getFullYear()}  ${streetTime(run.time)}`;
+const rupees = (n: number) => `₹${n.toLocaleString("en-IN")}`;
+const RULE: ReceiptLine = { left: "", tone: "divider" };
 
-  const lines: ReceiptLine[] = [
-    { left: "REMIND ME LATER", tone: "bold" },
-    { left: stamp },
-    { left: "--------------------------", tone: "divider" },
-  ];
+const PRINTED: Record<SettingKey, string> = {
+  theftProtection: "THEFT PROTECTION",
+  simPin: "SIM PIN",
+  paperCodes: "BACKUP CODES",
+};
 
-  const skipped: SettingKey[] = (["theftProtection", "simPin", "paperCodes"] as SettingKey[]).filter(
-    (k) => !setup[k],
-  );
-  const labels: Record<SettingKey, string> = {
-    theftProtection: "THEFT PROTECTION",
-    simPin: "SIM PIN",
-    paperCodes: "BACKUP CODES",
-  };
-
-  lines.push({ left: skipped.length === 0 ? "EVERYTHING WAS ON" : "WHAT EACH LATER COST YOU" });
-  if (skipped.length === 0) {
-    lines.push({ left: "ALL SETTINGS", right: "ON", tone: "good" });
-  } else {
-    for (const key of skipped) {
-      const prompt = run.prompts[key];
-      const when = prompt?.pressedAt ? `${prompt.pressedAt} ` : "";
-      const costRow = costs?.find((c) => c.setting === key);
-      const costText = costRow ? costRow.costDisplay.toUpperCase() : "MEASURING";
-      lines.push({
-        left: `${when}${labels[key]}`,
-          right: costText === "0" ? "0" : costText,
-        tone: costRow && costRow.moneyDelta > 0 ? "bad" : "normal",
-      });
-    }
+/** What the bus really recorded about a setting. Only a pressed "Later" is printed as one. */
+function settingLines(run: Run, setup: Setup, costs: SettingCostResult[] | null): ReceiptLine[] {
+  const off = (Object.keys(PRINTED) as SettingKey[]).filter((k) => !setup[k]);
+  if (off.length === 0) return [{ left: "ALL THREE SETTINGS", right: "ON", tone: "good" }];
+  const lines: ReceiptLine[] = [];
+  for (const key of off) {
+    const prompt = run.prompts[key];
+    const status = prompt?.status === "later" ? "LATER" : prompt?.status === "unanswered" ? "NO ANSWER" : "OFF";
+    lines.push({ left: `${prompt && status !== "OFF" ? `${prompt.at} ` : ""}${PRINTED[key]}`, right: status });
   }
-
-  lines.push({ left: "--------------------------", tone: "divider" });
-  lines.push({
-    left: "CODES YOU SENT HIM",
-    right: `x${run.codesSentToThief}`,
-    tone: run.codesSentToThief > 0 ? "bad" : "good",
-  });
-  const totalPreds = run.predictionsCorrect + run.predictionsWrong;
-  if (totalPreds > 0) {
-    lines.push({
-      left: "HE GUESSED YOUR MOVE",
-      right: `${run.predictionsCorrect} OF ${totalPreds}`,
-    });
+  const measured = costs?.filter((c) => c.moneyDelta > 0 || c.emailSavedRateDelta > 0.05) ?? [];
+  if (!costs) lines.push({ left: "WITH IT ON, YOU'D KEEP", right: "COUNTING" });
+  for (const c of measured) {
+    lines.push({ left: `${PRINTED[c.setting]} ON:`, right: c.moneyDelta > 0 ? `ABOUT ${rupees(c.moneyDelta)} MORE` : "EMAIL KEPT", tone: "good" });
   }
-  lines.push({
-    left: "AMMA LOST",
-    right: `₹${run.familyLoss.toLocaleString("en-IN")}`,
-    tone: run.familyLoss > 0 ? "bad" : "normal",
-  });
-  lines.push({ left: "--------------------------", tone: "divider" });
-  lines.push({
-    left: "LEFT IN ACCOUNT",
-    right: `₹${run.money.toLocaleString("en-IN")}`,
-    tone: run.money >= 36000 && run.familyLoss === 0 ? "good" : "bad",
-  });
-  lines.push({
-    left: "YOU LASTED",
-    right: formatDuration(run.time),
-    tone: "bold",
-  });
-  lines.push({
-    left:
-      run.endReason === "locked_out"
-        ? "HE'S LOCKED OUT"
-        : "HIS BATTERY DIED",
-  });
-
   return lines;
 }
 
-// Saved receipt: 720px wide PNG with the live link printed at the bottom (DESIGN.md §10).
-function downloadReceiptPng(
-  lines: ReceiptLine[],
-  review: { stars: number; text: string } | null,
-): void {
+function buildReceiptLines(run: Run, setup: Setup, costs: SettingCostResult[] | null, standing: Standing): ReceiptLine[] {
+  const now = new Date();
+  const result = judgeRun(run);
+  const date = `${String(now.getDate()).padStart(2, "0")}-${String(now.getMonth() + 1).padStart(2, "0")}-${now.getFullYear()}`;
+  const lines: ReceiptLine[] = [{ left: "REMIND ME LATER", tone: "bold" }, { left: `${date}  ${streetTime(run.time)}` }, RULE];
+
+  for (const [move, label] of [["shop_card", "SPENT ON YOUR CARD"], ["send_money", "SENT TO HIMSELF"]] as const) {
+    const total = run.transfers.filter((t) => t.move === move && !t.held).reduce((sum, t) => sum + t.amount, 0);
+    if (total > 0) lines.push({ left: label, right: rupees(total), tone: "bad" });
+  }
+  if (run.familyLoss > 0) lines.push({ left: "SENT BY AMMA", right: rupees(run.familyLoss), tone: "bad" });
+  if (result.stolen === 0) lines.push({ left: "TAKEN", right: "NOTHING", tone: "good" });
+  const held = run.transfers.filter((t) => t.held).reduce((sum, t) => sum + t.amount, 0);
+  if (held > 0) lines.push({ left: "HELD BY 1930", right: rupees(held), tone: "good" });
+  lines.push({ left: "LEFT IN ACCOUNT", right: rupees(run.money), tone: run.money >= 36000 ? "good" : "bad" });
+  lines.push({ left: "EMAIL", right: run.email === "his" ? "HIS" : "YOURS", tone: run.email === "his" ? "bad" : "good" });
+
+  if (run.mode === "seven_nights") lines.push(RULE, ...settingLines(run, setup, costs));
+  lines.push(RULE);
+  if (run.codesSentToThief > 0) lines.push({ left: "CODES YOU SENT HIM", right: `x${run.codesSentToThief}`, tone: "bad" });
+  const guesses = run.predictionsCorrect + run.predictionsWrong;
+  if (guesses > 0) lines.push({ left: "HE GUESSED YOUR MOVE", right: `${run.predictionsCorrect} OF ${guesses}` });
+  const last = [...run.log].reverse().find((e) => e.kind === "thief_move_done" && e.move)?.move;
+  if (last) lines.push({ left: "LAST THING HE DID", right: MOVE_LABELS[last].toUpperCase() });
+  lines.push({ left: "YOU LASTED", right: formatDuration(run.time) });
+  if (run.mode === "he_remembers") lines.push({ left: "NIGHTS IN A ROW", right: String(standing.streak) });
+  if (run.mode === "rush_hour") lines.push({ left: "MOST KEPT TODAY", right: rupees(standing.bestToday) });
+  if (run.mode === "seven_nights") lines.push({ left: "NIGHTS WON SO FAR", right: `${standing.nightsWon.length} OF 7` });
+  lines.push({ left: result.printed, tone: "bold" });
+  return lines;
+}
+
+/** A 720px picture of the receipt. Height is worked out after wrapping, so nothing can overlap. */
+function downloadReceiptPng(lines: ReceiptLine[], review: { stars: number; text: string } | null): void {
   const width = 720;
-  const lineH = 38;
-  const extra = review ? 150 : 40;
-  const height = 110 + lines.length * lineH + extra;
   const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
-
+  const mono = '500 22px "IBM Plex Mono", monospace';
+  ctx.font = mono;
+  const wrapped: string[] = [];
+  if (review) {
+    let row = "";
+    for (const word of review.text.split(/\s+/)) {
+      const longer = row ? `${row} ${word}` : word;
+      if (ctx.measureText(longer).width > width - 104 && row) {
+        wrapped.push(row);
+        row = word;
+      } else row = longer;
+    }
+    if (row) wrapped.push(row);
+  }
+  const height = 92 + lines.reduce((h, l) => h + (l.tone === "divider" ? 26 : 38), 0) + (review ? 62 + wrapped.length * 30 : 0) + 84;
+  canvas.width = width;
+  canvas.height = height;
   ctx.fillStyle = "#FFFFFF";
   ctx.fillRect(0, 0, width, height);
   ctx.strokeStyle = "#1D1A16";
   ctx.lineWidth = 3;
   ctx.strokeRect(20, 20, width - 40, height - 40);
 
-  let y = 74;
-  ctx.font = '500 22px "IBM Plex Mono", monospace';
-  for (const line of lines) {
-    ctx.fillStyle =
-      line.tone === "bad"
-        ? "#8A1C12"
-        : line.tone === "good"
-          ? "#1E6B4A"
-          : "#1D1A16";
-    ctx.textAlign = "left";
-    ctx.fillText(line.left, 52, y);
+  let y = 78;
+  lines.forEach((line, i) => {
+    if (line.tone === "divider") {
+      ctx.setLineDash([8, 7]);
+      ctx.strokeStyle = "#A49E93";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(52, y - 16);
+      ctx.lineTo(width - 52, y - 16);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      y += 26;
+      return;
+    }
+    ctx.fillStyle = line.tone === "bad" ? "#8A1C12" : line.tone === "good" ? "#1E6B4A" : "#1D1A16";
+    ctx.font = i === 0 ? '400 34px "Yatra One", Georgia, serif' : mono;
+    ctx.textAlign = i < 2 ? "center" : "left";
+    ctx.fillText(line.left, i < 2 ? width / 2 : 52, y);
     if (line.right) {
       ctx.textAlign = "right";
       ctx.fillText(line.right, width - 52, y);
     }
-    y += lineH;
-  }
-
+    y += 38;
+  });
+  ctx.fillStyle = "#1D1A16";
+  ctx.font = mono;
+  ctx.textAlign = "left";
   if (review) {
-    y += 18;
-    ctx.textAlign = "left";
-    ctx.fillStyle = "#1D1A16";
-    ctx.fillText("★".repeat(review.stars) + "☆".repeat(5 - review.stars), 52, y);
-    y += 32;
-    const words = review.text.split(" ");
-    let row = "";
-    for (const w of words) {
-      const test = row ? `${row} ${w}` : w;
-      if (ctx.measureText(test).width > width - 104) {
-        ctx.fillText(row, 52, y);
-        row = w;
-        y += 28;
-      } else {
-        row = test;
-      }
+    y += 14;
+    ctx.fillText(`HIS REVIEW  ${"★".repeat(review.stars)}${"☆".repeat(5 - review.stars)}`, 52, y);
+    y += 36;
+    for (const row of wrapped) {
+      ctx.fillText(row, 52, y);
+      y += 30;
     }
-    if (row) ctx.fillText(row, 52, y);
   }
-
   ctx.textAlign = "center";
-  ctx.fillStyle = "#524B42";
+  ctx.fillStyle = "#5E5A52";
   ctx.font = '500 18px "IBM Plex Mono", monospace';
-  ctx.fillText(window.location.origin, width / 2, height - 42);
+  ctx.fillText(window.location.host, width / 2, height - 44);
 
   const link = document.createElement("a");
   link.download = "remind-me-later-receipt.png";
@@ -207,6 +195,7 @@ export class ReceiptScene {
   private review: { stars: number; text: string; source: "gemini" | "handwritten" } | null = null;
   private chosen: SettingKey | null = null;
   private touched = false;
+  private saveButton: HTMLButtonElement | null = null;
   private timers: number[] = [];
   private printed = false;
   private destroyed = false;
@@ -219,6 +208,7 @@ export class ReceiptScene {
     private setup: Setup,
     private telemetry: AiTelemetry,
     private audio: GameAudio,
+    private standing: Standing,
     private callbacks: ReceiptCallbacks,
   ) {
     this.reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
@@ -237,8 +227,9 @@ export class ReceiptScene {
     this.costs = costs;
     const best = [...costs].sort((a, b) => b.moneyDelta - a.moneyDelta || b.emailSavedRateDelta - a.emailSavedRateDelta)[0];
     if (!this.touched && best) this.chosen = best.setting;
-    if (this.printed) this.fill(buildReceiptLines(this.run, this.setup, costs));
-    this.renderControls();
+    if (this.printed) this.fill(buildReceiptLines(this.run, this.setup, costs, this.standing));
+    if (this.touched) this.allowSaving();
+    else this.renderControls();
   }
 
   public setReview(review: { stars: number; text: string; source: "gemini" | "handwritten" }): void {
@@ -247,6 +238,7 @@ export class ReceiptScene {
     this.reviewBox.innerHTML = `<div class="review-top"><span>The thief's review</span><span class="stars" role="img" aria-label="${review.stars} out of 5 stars">${[1, 2, 3, 4, 5].map((i) => STAR.replace("<svg", `<svg class="${i <= review.stars ? "is-on" : ""}"`)).join("")}</span></div><p></p>`;
     this.reviewBox.querySelector("p")!.textContent = review.text;
     this.refreshBehind();
+    this.allowSaving();
   }
 
   private refreshBehind(): void {
@@ -258,7 +250,7 @@ export class ReceiptScene {
 
   private build(backdrop: HTMLCanvasElement | null): void {
     this.root.innerHTML = "";
-    const screen = document.createElement("div");
+    const screen = document.createElement("main");
     screen.className = "receipt";
     if (backdrop) {
       const bg = document.createElement("canvas");
@@ -283,10 +275,12 @@ export class ReceiptScene {
 
     const side = document.createElement("div");
     side.className = "receipt-side";
-    const kept = this.run.money >= 36000 && this.run.familyLoss === 0;
-    const verdict = document.createElement("h2");
+    const verdict = document.createElement("h1");
     verdict.className = "verdict";
-    verdict.textContent = kept ? "You kept your money" : this.run.money > 0 ? "He got away with some of it" : "He took everything";
+    verdict.textContent = judgeRun(this.run).headline;
+    const summary = document.createElement("p");
+    summary.className = "verdict-note";
+    summary.textContent = this.summary();
 
     this.reviewBox = document.createElement("div");
     this.reviewBox.className = "review";
@@ -312,7 +306,7 @@ export class ReceiptScene {
     }
 
     this.behind = behindTheScenes(this.telemetry);
-    side.append(verdict, this.reviewBox, this.controls, this.helpLinks, this.behind);
+    side.append(verdict, summary, this.reviewBox, this.controls, this.helpLinks, this.behind);
     layout.append(printer, side);
     screen.appendChild(layout);
     this.root.appendChild(screen);
@@ -334,12 +328,6 @@ export class ReceiptScene {
       main.appendChild(right);
     }
     row.appendChild(main);
-    if (line.sub) {
-      const sub = document.createElement("div");
-      sub.className = "receipt-sub";
-      sub.textContent = line.sub;
-      row.appendChild(sub);
-    }
     return row;
   }
 
@@ -350,7 +338,7 @@ export class ReceiptScene {
   }
 
   private print(): void {
-    const lines = buildReceiptLines(this.run, this.setup, this.costs);
+    const lines = buildReceiptLines(this.run, this.setup, this.costs, this.standing);
     this.fill(lines);
     if (this.reducedMotion) {
       this.printed = true;
@@ -370,11 +358,23 @@ export class ReceiptScene {
           this.audio.playReceiptTick();
           if (i === steps) {
             this.printed = true;
-            if (this.costs) this.fill(buildReceiptLines(this.run, this.setup, this.costs));
+            if (this.costs) this.fill(buildReceiptLines(this.run, this.setup, this.costs, this.standing));
           }
         }, 250 + i * 90),
       );
     }
+  }
+
+  /** One sentence on what this result means for what comes next. */
+  private summary(): string {
+    const { won } = judgeRun(this.run);
+    const { nightsWon, streak, bestToday } = this.standing;
+    if (this.run.mode === "he_remembers") return won ? `${streak} in a row. He'll be faster next time.` : "Your run of good nights starts again.";
+    if (this.run.mode === "rush_hour") return `The most you've kept in today's city is ${rupees(bestToday)}, after Amma's losses.`;
+    if (this.run.night === 7) {
+      return nightsWon.length === 7 ? "Seven nights, all of them yours." : `That's the last night. You won ${nightsWon.length} of 7.`;
+    }
+    return won ? "A good night. He'll be faster tomorrow." : `Keep at least ${rupees(36000)}, and Amma's money, to win a night.`;
   }
 
   private renderControls(): void {
@@ -390,23 +390,25 @@ export class ReceiptScene {
       group.innerHTML = "<legend>Turn on one before tomorrow</legend>";
       for (const key of open) {
         const s = SETTINGS[key];
+        const early = key === "simPin" && this.run.night + 1 < 4;
         const b = document.createElement("button");
         b.type = "button";
-        b.className = `switch${this.chosen === key ? " is-on" : ""}`;
+        b.dataset.key = key;
         b.setAttribute("role", "radio");
-        b.setAttribute("aria-checked", String(this.chosen === key));
         b.innerHTML = `${iconMarkup(s.glyph, 26)}<span><b></b><small></small></span><svg class="toggle" viewBox="0 0 48 28" width="48" height="28" aria-hidden="true"><rect x="1.5" y="1.5" width="45" height="25" rx="12.5"/><circle cx="14" cy="14" r="9"/></svg>`;
         b.querySelector("b")!.textContent = s.name;
-        b.querySelector("small")!.textContent = s.does;
+        b.querySelector("small")!.textContent = early ? "Matters from night 4" : s.does;
         b.addEventListener("click", () => {
           this.touched = true;
           this.chosen = key;
           this.audio.playTap();
-          this.renderControls();
+          this.markChosen();
         });
         group.appendChild(b);
       }
+      group.setAttribute("role", "radiogroup");
       this.controls.appendChild(group);
+      this.markChosen();
     }
 
     const label = story ? (more ? `Start night ${this.run.night + 1}` : "Try night 7 again") : this.run.mode === "he_remembers" ? "Face him again" : "Run Rush Hour again";
@@ -418,9 +420,26 @@ export class ReceiptScene {
       quietButton("Turn it on for real", "shield", () => {
         this.helpLinks.hidden = !this.helpLinks.hidden;
       }),
-      quietButton("Save receipt", "save", () => downloadReceiptPng(buildReceiptLines(this.run, this.setup, this.costs), this.review)),
+      quietButton("Save receipt", "save", () => downloadReceiptPng(buildReceiptLines(this.run, this.setup, this.costs, this.standing), this.review)),
       quietButton("Back to the bus", "bus", () => this.callbacks.onBackToBus()),
     );
+    if (story && !more) quiet.prepend(quietButton("Start again from night 1", "moon", this.callbacks.onStartOver));
     this.controls.appendChild(quiet);
+    this.saveButton = [...quiet.querySelectorAll("button")].find((b) => b.textContent === "Save receipt") ?? null;
+    this.allowSaving();
+  }
+
+  /** Changes the switches in place, so keyboard focus stays where it is. */
+  private markChosen(): void {
+    for (const b of this.controls.querySelectorAll<HTMLElement>(".switch, [data-key]")) {
+      const on = b.dataset.key === this.chosen;
+      b.className = `switch${on ? " is-on" : ""}`;
+      b.setAttribute("aria-checked", String(on));
+    }
+  }
+
+  /** A receipt can be saved once it's complete, so nobody shares one that says "counting". */
+  private allowSaving(): void {
+    if (this.saveButton) this.saveButton.disabled = !this.review || (this.run.mode === "seven_nights" && !this.costs);
   }
 }

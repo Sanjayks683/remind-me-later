@@ -1,17 +1,5 @@
-import { measureLaterCostsSync } from "./counterfactual";
-import type { ActionablePlaceId, ModeId, Setup } from "../rules/types";
+import { measureLaterCostsSync, type ReplayInput } from "./counterfactual";
 
-type WorkerInput = {
-  seed: number;
-  mode: ModeId;
-  setup: Setup;
-  route: ActionablePlaceId[];
-  trials: number;
-  night: number;
-};
-
-self.onmessage = (event: MessageEvent<WorkerInput>) => {
-  const { seed, mode, setup, route, trials, night } = event.data;
-  const results = measureLaterCostsSync(seed, mode, setup, route, trials, night);
-  self.postMessage(results);
+self.onmessage = (event: MessageEvent<{ input: ReplayInput; trials: number }>) => {
+  self.postMessage(measureLaterCostsSync(event.data.input, event.data.trials));
 };

@@ -58,10 +58,21 @@ export type Setup = {
   paperCodes: boolean;
 };
 
+/** What really happened to a prompt on the bus. Only "later" is a choice the player made. */
+export type PromptStatus = "later" | "enabled" | "unanswered" | "not_asked";
+
 export type PromptDecision = {
   setting: SettingKey;
-  enabled: boolean;
-  pressedAt: string;
+  status: PromptStatus;
+  at: string;
+};
+
+/** Every action with its time, so a run can be replayed exactly as it was played. */
+export type PlayerAction = {
+  time: number;
+  kind: "use" | "code";
+  place: ActionablePlaceId;
+  rightCounter?: boolean;
 };
 
 export type BusItem = "curry leaves" | "coriander" | "green chillies" | "ginger";
@@ -172,6 +183,7 @@ export type Run = {
   ownerProbabilities: Partial<Record<ActionablePlaceId, number>>;
   visitedPlaces: ActionablePlaceId[];
   routeTaken: ActionablePlaceId[];
+  actions: PlayerAction[];
   activePredictionResolved: boolean;
   ended: boolean;
   endReason: "locked_out" | "battery_dead" | null;

@@ -92,7 +92,7 @@ export function stepPlayer(player: PlayerState, map: CityMap, input: MoveInput, 
     player.sprinting = moving && input.sprint && !player.exhausted && player.stamina > 0.05;
     if (player.sprinting) {
       player.stamina = Math.max(0, player.stamina - 0.34 * dt);
-      if (player.stamina <= 0.01) player.exhausted = true;
+      if (player.stamina <= 0.05) player.exhausted = true;
     } else {
       player.stamina = Math.min(1, player.stamina + (moving ? 0.16 : 0.28) * dt);
       if (player.exhausted && player.stamina >= 0.32) player.exhausted = false;

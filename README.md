@@ -35,7 +35,7 @@ The thief is played by Gemini Decision 2. Each time he needs a move, the server 
 
 Those probabilities are part of the game. The cables over the street glow in proportion to them, the corner panel lists the top three, and his actual move is drawn from the same odds, so what you read is what you're up against. An eye opens over the shop he expects you to visit. Go there and he speeds up. Go somewhere else and he loses two seconds.
 
-From the second night he also gets your earlier routes. If you always start at the bank, he waits for you at the bank.
+From the second night he also gets your earlier routes. If you always start at the bank, he expects you at the bank. He only guesses places that are on your map.
 
 He isn't told where you are at that moment, or that a lock is waiting for him to come back online. He finds out when it lands.
 
@@ -45,9 +45,11 @@ Rules are ordinary code. The model picks from a fixed list, so it can't cheat. I
 
 ## Why the order matters
 
-The rules follow published advice. Google's Remote Lock needs a working SIM in the phone, so blocking the SIM first, which is most people's instinct, means the phone can never be locked. A lock only buys time, and it can be used twice in a day. Asking for a code at a counter sends it to the phone in his hand.
+The rules follow published advice. Google's Remote Lock needs an active SIM in the phone, so if you block the SIM first, which is most people's instinct, Remote Lock can no longer reach it. A lock only buys time, and it can be used twice in a day. A code you ask for goes to your number, so it helps the thief for as long as he can read your messages.
 
-The receipt at the end shows what each "Later" cost. That figure is measured: the run is replayed 300 times in the background with the setting on and off.
+You win a night by keeping at least ₹36,000 of your ₹48,000 and all of Amma's money.
+
+The receipt lists what was really taken, and which prompts you really put off. If a setting would have helped, it says roughly how much more you'd have kept. That estimate comes from replaying your own evening 300 times, with your actions at the times you took them, once as it was and once with the setting on.
 
 ## How it's built
 
@@ -67,7 +69,8 @@ The city is drawn in real time with three.js. Every texture, model and sound is 
 ## Limits
 
 - Timing and amounts are simplified. Real banks and SIM companies ask for different things.
-- The receipt's replays use the local thief, not 300 calls to Gemini.
+- The receipt's replays use the local thief, not 300 calls to Gemini, so treat the figure as an estimate.
+- Rush Hour gives everyone the same city for the day, but the thief still makes his own choices.
 - Remote Lock is an Android feature. iPhones have Stolen Device Protection, and the receipt links to both official guides.
 - The bank, shops and people are invented.
 

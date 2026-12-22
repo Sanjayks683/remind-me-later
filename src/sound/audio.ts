@@ -78,6 +78,9 @@ export class GameAudio {
   /** Rain, far traffic, and a low score that tightens as the battery runs down. */
   public startCity(): void {
     this.cityWanted = true;
+    // Each run counts time from zero, so old timestamps would silence the horn and heartbeat.
+    this.lastHorn = -10;
+    this.lastHeartbeat = -10;
     if (this.muted || !this.ctx || this.city) return;
     const ctx = this.ctx;
     const now = ctx.currentTime;

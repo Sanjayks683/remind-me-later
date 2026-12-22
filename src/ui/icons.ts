@@ -30,6 +30,7 @@ const PATHS = {
   moon: '<path d="M19.4 14.2A8 8 0 0 1 9.8 4.6a8 8 0 1 0 9.6 9.6Z"/>',
   rush: '<path d="M13.2 3.4 5.4 13.6h5.4l-1 7 8-10.4h-5.6Z"/>',
   run: '<circle cx="14.4" cy="4.8" r="1.8"/><path d="m7 9.4 4-2 3 2.2-2.2 4 3.4 2.6-.8 4.6M11.6 13.4l-1.6 3.4-4 .6M14 9.6l2 2.4h3"/>',
+  hold: '<circle cx="12" cy="12" r="8.4"/><circle cx="12" cy="12" r="3.6" fill="currentColor"/>',
   arrow: '<path d="M5 12h13M13 6.6l5.6 5.4L13 17.4"/>',
   battery: '<rect x="3" y="7.6" width="16" height="8.8" rx="1.5"/><path d="M21.4 10.6v2.8" stroke-width="2.4"/>',
 } as const;

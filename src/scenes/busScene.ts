@@ -39,6 +39,9 @@ export type BusOptions = {
   setup: Setup;
   seed: number;
   night: number;
+  nightsWon: number;
+  streak: number;
+  bestToday: number;
   onStart: () => void;
   onComplete: (outcome: BusOutcome) => void;
   onSelectMode: (mode: ModeId) => void;
@@ -58,11 +61,17 @@ export class BusScene {
   private feed: HTMLElement | null = null;
   private replies: HTMLElement | null = null;
   private sheet: HTMLElement | null = null;
-  private started = 0;
+  private started = false;
+  /** Story time. It stands still while the tab is hidden, and so does everything scheduled on it. */
+  private elapsed = 0;
+  private lastTick = 0;
+  private ticker = 0;
+  private queue: Array<{ at: number; run: () => void }> = [];
+  private asked: { key: SettingKey; at: string } | null = null;
+  private still: boolean;
   private snatched = false;
   private destroyed = false;
-  private timers: number[] = [];
-  private saving: number | null = null;
+  private saving = false;
   private nextPrompt = 0;
   private pointer = { x: 0, y: 0 };
 
@@ -72,12 +81,12 @@ export class BusScene {
   ) {
     this.scenario = options.scenario;
     this.setup = { ...options.setup };
-    const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    this.still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
     this.root.innerHTML = "";
-    this.screen = document.createElement("div");
+    this.screen = document.createElement("main");
     this.screen.className = "bus";
-    this.window = new BusWindow(still);
+    this.window = new BusWindow(this.still);
     this.screen.appendChild(this.window.canvas);
 
     const copy = document.createElement("div");
@@ -94,7 +103,7 @@ export class BusScene {
       options.audio.playTap();
       options.onSelectMode(mode);
     };
-    menu.append(modeButton("He Remembers", "The thief learns your routes", "eye", pick("he_remembers")), modeButton("Rush Hour", "Every shop has moved", "rush", pick("rush_hour")));
+    menu.append(modeButton("He Remembers", options.streak > 0 ? `${options.streak} night${options.streak > 1 ? "s" : ""} in a row` : "The thief learns your routes", "eye", pick("he_remembers")), modeButton("Rush Hour", options.bestToday > 0 ? `Best today ₹${options.bestToday.toLocaleString("en-IN")}` : "Every shop has moved", "rush", pick("rush_hour")));
     const sound = quietButton(options.audio.isMuted() ? "Sound off" : "Sound on", options.audio.isMuted() ? "mute" : "sound", (b) => {
       const muted = options.onToggleMute();
       setQuiet(b, muted ? "Sound off" : "Sound on", muted ? "mute" : "sound");
@@ -103,7 +112,7 @@ export class BusScene {
     if (options.night > 1) {
       const note = document.createElement("p");
       note.className = "start-night";
-      note.textContent = `You've reached night ${options.night}.`;
+      note.textContent = `Next is night ${options.night}. You've won ${options.nightsWon} so far.`;
       copy.appendChild(note);
       menu.append(quietButton("Start again from night 1", "restart", () => options.onStartOver()));
     }
@@ -133,6 +142,7 @@ export class BusScene {
   };
 
   private tilt(): void {
+    if (this.still) return;
     const settle = this.started ? 0.45 : 1;
     this.phone.style.setProperty("--ry", `${((this.started ? 0 : -13) + this.pointer.x * 12 * settle).toFixed(2)}deg`);
     this.phone.style.setProperty("--rx", `${((this.started ? 0 : 4) - this.pointer.y * 9 * settle).toFixed(2)}deg`);
@@ -140,7 +150,7 @@ export class BusScene {
 
   public destroy(): void {
     this.destroyed = true;
-    this.clearTimers();
+    this.stopClock();
     this.screen.removeEventListener("pointermove", this.onPointer);
     this.window.dispose();
     this.options.audio.stopBusAmbience();
@@ -150,28 +160,39 @@ export class BusScene {
     if (!this.started) this.scenario = scenario;
   }
 
-  private clearTimers(): void {
-    for (const id of this.timers) window.clearTimeout(id);
-    this.timers = [];
-    if (this.saving !== null) window.clearInterval(this.saving);
-    this.saving = null;
+  private stopClock(): void {
+    window.clearInterval(this.ticker);
+    this.queue = [];
   }
 
-  private after(ms: number, fn: () => void): void {
-    this.timers.push(
-      window.setTimeout(() => {
-        if (!this.destroyed && !this.snatched) fn();
-      }, ms),
-    );
+  private after(ms: number, run: () => void): void {
+    this.queue.push({ at: this.elapsed + ms, run });
   }
+
+  private tick = (): void => {
+    const now = performance.now();
+    const step = now - this.lastTick;
+    this.lastTick = now;
+    if (document.hidden || this.destroyed || this.snatched) return;
+    this.elapsed += Math.min(step, 250);
+    const due = this.queue.filter((q) => q.at <= this.elapsed);
+    this.queue = this.queue.filter((q) => q.at > this.elapsed);
+    for (const q of due) if (!this.destroyed && !this.snatched) q.run();
+    const shown = this.now();
+    if (this.clock.textContent !== shown) this.clock.textContent = shown;
+  };
 
   private now(): string {
-    return busTime(this.started ? (performance.now() - this.started) / 1000 : 0);
+    return busTime(this.elapsed / 1000);
   }
 
   private start(): void {
     if (this.started) return;
-    this.started = performance.now();
+    this.started = true;
+    this.lastTick = performance.now();
+    this.ticker = window.setInterval(this.tick, 100);
+    // The menu is out of sight now, so the keyboard shouldn't be able to reach it either.
+    this.screen.querySelector<HTMLElement>(".start-copy")!.inert = true;
     const { audio } = this.options;
     audio.unlock();
     audio.playTap();
@@ -180,7 +201,7 @@ export class BusScene {
     this.screen.classList.add("is-riding");
     this.tilt();
 
-    this.body.innerHTML = `<div class="chat-head"><i class="face">A</i><span><b>Amma</b><small>online</small></span></div>`;
+    this.body.innerHTML = `<div class="chat-head"><i class="face">A</i><span><b>Amma</b><small>online</small></span></div><div class="pinned" hidden></div>`;
     this.feed = document.createElement("div");
     this.feed.className = "chat-feed";
     this.replies = document.createElement("div");
@@ -191,7 +212,7 @@ export class BusScene {
 
     this.bubble(this.scenario.ammaMessage, "in");
     this.offer(["Ok, how many?", "On my way"]);
-    this.after(2500, () => this.banner("sim", "Recharge", `Recharge of ₹${this.scenario.rechargeAmount} successful.`));
+    this.after(1500, () => this.pin("sim", `Recharge of ₹${this.scenario.rechargeAmount} successful`));
     this.after(3900, () => this.prompt());
     this.after(6400, () => this.banner("bank", "Bank", this.scenario.bankMessage));
     this.after(10500, () => this.banner("chat", "Kiran", this.scenario.friendMessage));
@@ -200,7 +221,6 @@ export class BusScene {
       this.offer(["Almost there", "10 min"]);
     });
     this.after(18000 + (Math.abs(this.options.seed) % 6000), () => this.snatch());
-    this.timers.push(window.setInterval(() => (this.clock.textContent = this.now()), 1000));
   }
 
   private bubble(text: string, side: "in" | "out"): void {
@@ -215,6 +235,15 @@ export class BusScene {
     this.feed.appendChild(b);
     this.feed.scrollTop = this.feed.scrollHeight;
     if (side === "in") this.options.audio.playMessage();
+  }
+
+  /** Stays in view for the whole ride, because the SIM shop will ask about it. */
+  private pin(glyph: IconName, text: string): void {
+    const slot = this.body.querySelector<HTMLElement>(".pinned");
+    if (!slot) return;
+    slot.hidden = false;
+    slot.append(icon(glyph, 20), text);
+    this.options.audio.playMessage();
   }
 
   private banner(glyph: IconName, from: string, text: string): void {
@@ -255,16 +284,21 @@ export class BusScene {
   private prompt(): void {
     if (!this.sheet) return;
     while (this.nextPrompt < PROMPTS.length && this.setup[PROMPTS[this.nextPrompt].key]) this.nextPrompt += 1;
-    if (this.nextPrompt >= PROMPTS.length) return;
+    if (this.nextPrompt >= PROMPTS.length) {
+      // Nothing more to decide, so don't leave the player waiting.
+      this.after(1200, () => this.snatch());
+      return;
+    }
     const def = PROMPTS[this.nextPrompt];
     this.nextPrompt += 1;
+    this.asked = { key: def.key, at: this.now() };
 
     this.sheet.innerHTML = "";
     const box = document.createElement("div");
     box.className = "sheet";
     box.innerHTML = `<div class="sheet-head">${iconMarkup(def.glyph, 30)}<b></b></div><p></p>`;
     box.querySelector("b")!.textContent = def.title;
-    box.querySelector("p")!.textContent = def.body;
+    box.querySelector("p")!.textContent = `${def.body} There's time to set up one thing before your stop.`;
 
     const later = document.createElement("button");
     later.type = "button";
@@ -277,28 +311,30 @@ export class BusScene {
 
     later.addEventListener("click", () => {
       this.options.audio.playTap();
-      this.prompts[def.key] = { setting: def.key, enabled: false, pressedAt: this.now() };
+      this.prompts[def.key] = { setting: def.key, status: "later", at: this.now() };
+      this.asked = null;
       this.close();
       this.after(1700, () => this.prompt());
     });
     setup.addEventListener("click", () => {
-      if (this.saving !== null) return;
+      if (this.saving) return;
+      this.saving = true;
       later.disabled = true;
       setup.disabled = true;
       setup.classList.add("is-saving");
       setup.querySelector("span")!.textContent = "Setting up…";
       this.after(1300, () => this.bubble("??", "in"));
-      this.saving = window.setTimeout(() => {
-        this.saving = null;
-        if (this.destroyed || this.snatched) return;
-        this.prompts[def.key] = { setting: def.key, enabled: true, pressedAt: this.now() };
+      this.after(3000, () => {
+        this.saving = false;
+        this.asked = null;
+        this.prompts[def.key] = { setting: def.key, status: "enabled", at: this.now() };
         this.setup[def.key] = true;
         setup.querySelector("span")!.textContent = "Done";
         this.options.audio.playBuildingSecured();
         this.after(600, () => this.close());
         // One setting is all a bus ride leaves time for.
         this.after(2100, () => this.snatch());
-      }, 3000);
+      });
     });
     box.append(later, setup);
     this.sheet.appendChild(box);
@@ -313,12 +349,10 @@ export class BusScene {
 
   private snatch(): void {
     if (this.snatched || this.destroyed) return;
-    const at = this.now();
     this.snatched = true;
-    this.clearTimers();
-    for (const p of PROMPTS) {
-      if (!this.prompts[p.key] && !this.setup[p.key]) this.prompts[p.key] = { setting: p.key, enabled: false, pressedAt: at };
-    }
+    this.stopClock();
+    // A prompt still on screen was seen but never answered. The rest were never asked at all.
+    if (this.asked) this.prompts[this.asked.key] = { setting: this.asked.key, status: "unanswered", at: this.asked.at };
     this.options.audio.playSnatch();
     this.window.brake();
     this.screen.classList.add("is-snatched");

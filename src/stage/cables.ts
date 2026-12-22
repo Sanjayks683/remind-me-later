@@ -52,12 +52,13 @@ const SHADER = {
     uniform float uRadius;
     uniform float uTime;
     uniform float uSway;
+    uniform float uSlack;
     varying float vT;
     varying float vFacing;
     void main() {
       vT = uv.x;
       vec3 p = position + normal * (uRadius - 0.02);
-      float slack = sin(uv.x * 3.14159);
+      float slack = sin(uv.x * 3.14159) * uSlack;
       p.x += sin(uTime * 1.3 + uSway) * 0.05 * slack;
       p.z += cos(uTime * 1.05 + uSway * 1.7) * 0.05 * slack;
       vec4 view = modelViewMatrix * vec4(p, 1.0);
@@ -107,7 +108,7 @@ export class CableNetwork {
   private nextSpark = 0;
   private beacon: THREE.MeshBasicMaterial;
 
-  constructor(map: CityMap, places: Map<PlaceId, PlaceVisual>) {
+  constructor(map: CityMap, places: Map<PlaceId, PlaceVisual>, private still: boolean) {
     for (const p of map.places) {
       if (p.id === "bus_stop" || p.id === "veg_cart") continue;
       const end = places.get(p.id)!.top.clone();
@@ -124,6 +125,7 @@ export class CableNetwork {
         uRadius: { value: 0.02 },
         uTime: { value: 0 },
         uSway: { value: p.tileX * 1.7 },
+        uSlack: { value: this.still ? 0 : 1 },
         uHeat: { value: 0 },
         uHead: { value: -1 },
         uCut: { value: 0 },
@@ -179,7 +181,7 @@ export class CableNetwork {
     const line = this.lines.find((l) => l.id === id);
     if (!line) return null;
     const p = line.curve.getPointAt(Math.max(0, Math.min(1, t)));
-    const slack = Math.sin(t * Math.PI);
+    const slack = this.still ? 0 : Math.sin(t * Math.PI);
     p.x += Math.sin(time * 1.3 + line.sway) * 0.05 * slack;
     p.z += Math.cos(time * 1.05 + line.sway * 1.7) * 0.05 * slack;
     return p;

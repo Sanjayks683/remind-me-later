@@ -1,10 +1,12 @@
+import { isWin } from "../rules/outcome";
 import { formatDateKey } from "../rules/rng";
-import type { ActionablePlaceId, ModeId, Setup } from "../rules/types";
+import { ACTIONABLE_PLACES, type ActionablePlaceId, type Run, type Setup } from "../rules/types";
 
 export type SavedProgress = {
   completedRuns: number;
   sevenNightsNight: number;
   sevenNightsSetup: Setup;
+  nightsWon: number[];
   pastRoutes: ActionablePlaceId[][];
   streak: number;
   bestRushDate: string;
@@ -13,20 +15,16 @@ export type SavedProgress = {
 };
 
 const STORAGE_KEY = "remind_me_later_progress_v1";
+const PLACES = new Set<string>(ACTIONABLE_PLACES);
 
-function defaultSetup(): Setup {
-  return {
-    theftProtection: false,
-    simPin: false,
-    paperCodes: false,
-  };
-}
+const noSettings = (): Setup => ({ theftProtection: false, simPin: false, paperCodes: false });
 
-function defaultProgress(): SavedProgress {
+function fresh(): SavedProgress {
   return {
     completedRuns: 0,
     sevenNightsNight: 1,
-    sevenNightsSetup: defaultSetup(),
+    sevenNightsSetup: noSettings(),
+    nightsWon: [],
     pastRoutes: [],
     streak: 0,
     bestRushDate: formatDateKey(),
@@ -35,38 +33,48 @@ function defaultProgress(): SavedProgress {
   };
 }
 
+const whole = (value: unknown, min: number, max: number, otherwise: number): number =>
+  typeof value === "number" && Number.isFinite(value) ? Math.max(min, Math.min(max, Math.floor(value))) : otherwise;
+
+/** Keeps every part of a save that makes sense and drops the rest, so one bad entry can't break the game. */
+export function readProgress(raw: string | null): SavedProgress {
+  const clean = fresh();
+  if (!raw) return clean;
+  let saved: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return clean;
+    saved = parsed as Record<string, unknown>;
+  } catch {
+    return clean;
+  }
+  const setup = saved.sevenNightsSetup as Record<string, unknown> | null | undefined;
+  if (setup && typeof setup === "object") {
+    clean.sevenNightsSetup = { theftProtection: setup.theftProtection === true, simPin: setup.simPin === true, paperCodes: setup.paperCodes === true };
+  }
+  if (Array.isArray(saved.pastRoutes)) {
+    clean.pastRoutes = saved.pastRoutes
+      .filter(Array.isArray)
+      .map((route: unknown[]) => route.filter((p): p is ActionablePlaceId => typeof p === "string" && PLACES.has(p)).slice(0, 8))
+      .filter((route) => route.length > 0)
+      .slice(-5);
+  }
+  if (Array.isArray(saved.nightsWon)) {
+    clean.nightsWon = [...new Set(saved.nightsWon.filter((n): n is number => Number.isInteger(n) && n >= 1 && n <= 7))];
+  }
+  clean.completedRuns = whole(saved.completedRuns, 0, 1e6, 0);
+  clean.sevenNightsNight = whole(saved.sevenNightsNight, 1, 7, 1);
+  clean.streak = whole(saved.streak, 0, 1e6, 0);
+  clean.muted = saved.muted === true;
+  if (saved.bestRushDate === clean.bestRushDate) clean.bestRushMoney = whole(saved.bestRushMoney, 0, 48000, 0);
+  return clean;
+}
+
 export function loadProgress(): SavedProgress {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return defaultProgress();
-    const parsed = JSON.parse(raw) as Partial<SavedProgress>;
-    const today = formatDateKey();
-    const s = parsed.sevenNightsSetup;
-    return {
-      completedRuns: typeof parsed.completedRuns === "number" ? parsed.completedRuns : 0,
-      sevenNightsNight:
-        typeof parsed.sevenNightsNight === "number"
-          ? Math.max(1, Math.min(7, Math.floor(parsed.sevenNightsNight)))
-          : 1,
-      sevenNightsSetup:
-        s && typeof s === "object"
-          ? {
-              theftProtection: Boolean(s.theftProtection),
-              simPin: Boolean(s.simPin),
-              paperCodes: Boolean(s.paperCodes),
-            }
-          : defaultSetup(),
-      pastRoutes: Array.isArray(parsed.pastRoutes) ? parsed.pastRoutes.slice(-5) : [],
-      streak: typeof parsed.streak === "number" ? parsed.streak : 0,
-      bestRushDate: typeof parsed.bestRushDate === "string" ? parsed.bestRushDate : today,
-      bestRushMoney:
-        parsed.bestRushDate === today && typeof parsed.bestRushMoney === "number"
-          ? parsed.bestRushMoney
-          : 0,
-      muted: Boolean(parsed.muted),
-    };
+    return readProgress(window.localStorage.getItem(STORAGE_KEY));
   } catch {
-    return defaultProgress();
+    return fresh();
   }
 }
 
@@ -74,40 +82,33 @@ export function saveProgress(progress: SavedProgress): void {
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(progress));
   } catch {
-    // Ignore storage quota or private-mode failures.
+    // Private browsing: the game carries on with what it has in memory.
   }
 }
 
-export function resetSevenNights(): SavedProgress {
-  const progress = loadProgress();
-  progress.sevenNightsNight = 1;
-  progress.sevenNightsSetup = defaultSetup();
-  saveProgress(progress);
-  return progress;
+export function restartStory(progress: SavedProgress): SavedProgress {
+  const next = { ...progress, sevenNightsNight: 1, sevenNightsSetup: noSettings(), nightsWon: [] };
+  saveProgress(next);
+  return next;
 }
 
-export function recordFinishedRun(
-  mode: ModeId,
-  route: ActionablePlaceId[],
-  moneyLeft: number,
-  familyLoss: number,
-): SavedProgress {
-  const progress = loadProgress();
-  progress.completedRuns += 1;
-  if (route.length > 0) {
-    progress.pastRoutes = [...progress.pastRoutes, route.slice(0, 8)].slice(-5);
-  }
-  const survived = moneyLeft >= 36000 && familyLoss === 0;
-  if (mode === "he_remembers") {
-    progress.streak = survived ? progress.streak + 1 : 0;
-  }
-  if (mode === "rush_hour") {
+/** Works from the progress in memory, so nothing is lost when storage is switched off. */
+export function recordFinishedRun(progress: SavedProgress, run: Run, setup: Setup): SavedProgress {
+  const next = { ...progress, completedRuns: progress.completedRuns + 1 };
+  if (run.routeTaken.length > 0) next.pastRoutes = [...progress.pastRoutes, run.routeTaken.slice(0, 8)].slice(-5);
+  const won = isWin(run.money, run.familyLoss);
+  if (run.mode === "seven_nights") {
+    // Settings from the bus only become permanent once the night has been played.
+    next.sevenNightsSetup = { ...setup };
+    next.nightsWon = won ? [...new Set([...progress.nightsWon, run.night])] : progress.nightsWon.filter((n) => n !== run.night);
+  } else if (run.mode === "he_remembers") {
+    next.streak = won ? progress.streak + 1 : 0;
+  } else {
     const today = formatDateKey();
-    if (progress.bestRushDate !== today || moneyLeft > progress.bestRushMoney) {
-      progress.bestRushDate = today;
-      progress.bestRushMoney = moneyLeft;
-    }
+    const kept = Math.max(0, run.money - run.familyLoss);
+    next.bestRushMoney = progress.bestRushDate === today ? Math.max(progress.bestRushMoney, kept) : kept;
+    next.bestRushDate = today;
   }
-  saveProgress(progress);
-  return progress;
+  saveProgress(next);
+  return next;
 }

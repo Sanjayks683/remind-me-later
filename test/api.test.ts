@@ -161,6 +161,8 @@ describe("API validation and fallbacks", () => {
           familyLoss: 0,
           codesSentToThief: 0,
           phoneLocked: true,
+          timesLocked: 0,
+          pinGuessed: false,
           simBlocked: true,
           bankFrozen: true,
           familyWarned: true,

@@ -108,27 +108,32 @@ export default defineConfig({
       },
       configurePreviewServer(server) {
         loadLocalEnv();
-        const compiled = new Map<string, ApiHandler>();
+        const compiled = new Map<string, Promise<ApiHandler>>();
         attachApiMiddleware(server.middlewares, async (route) => {
+          // Store the promise, not the result, so requests that arrive together share one build.
           const cached = compiled.get(route);
           if (cached) return cached;
-          const esbuild = await import("esbuild");
-          const cacheDir = join(process.cwd(), "node_modules", ".vite-api");
-          mkdirSync(cacheDir, { recursive: true });
-          const outfile = join(cacheDir, `rml-${route.slice(5)}.mjs`);
-          await esbuild.build({
-            entryPoints: [`.${route}.ts`],
-            bundle: true,
-            platform: "node",
-            format: "esm",
-            packages: "external",
-            outfile,
-          });
-          const mod = (await import(`${pathToFileURL(outfile).href}?t=${Date.now()}`)) as {
-            default: ApiHandler;
-          };
-          compiled.set(route, mod.default);
-          return mod.default;
+          const build = (async () => {
+            const esbuild = await import("esbuild");
+            const cacheDir = join(process.cwd(), "node_modules", ".vite-api");
+            mkdirSync(cacheDir, { recursive: true });
+            const outfile = join(cacheDir, `rml-${route.slice(5)}.mjs`);
+            await esbuild.build({
+              entryPoints: [`.${route}.ts`],
+              bundle: true,
+              platform: "node",
+              format: "esm",
+              packages: "external",
+              outfile,
+            });
+            const mod = (await import(`${pathToFileURL(outfile).href}?t=${Date.now()}`)) as {
+              default: ApiHandler;
+            };
+            return mod.default;
+          })();
+          compiled.set(route, build);
+          build.catch(() => compiled.delete(route));
+          return build;
         });
       },
     },

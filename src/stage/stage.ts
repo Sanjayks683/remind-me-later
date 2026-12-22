@@ -212,7 +212,7 @@ export class Stage {
     const small = Math.min(window.innerWidth, window.innerHeight) < 560;
     this.ground = createGround(map, small ? 2304 : 4096, small ? 512 : 900);
     this.city = createCity(map, seed);
-    this.cables = new CableNetwork(map, this.city.places);
+    this.cables = new CableNetwork(map, this.city.places, this.reducedMotion);
     this.weather = new Weather(this.city.emitters, this.city.lamps, this.city.steam, map.cols, map.rows);
     this.runner = new Runner();
     this.fleet = new VehicleFleet(vehicles);

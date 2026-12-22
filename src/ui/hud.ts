@@ -1,5 +1,5 @@
 import type { ActionablePlaceId, MoveId, PlaceId, Run } from "../rules/types";
-import { placeThreat, routeCut } from "../stage/cables";
+import { moveTargets, placeThreat, routeCut } from "../stage/cables";
 import { icon, iconButton, iconMarkup, keycap, type IconName } from "./icons";
 
 const PLACE_ICON: Record<ActionablePlaceId, IconName> = {
@@ -22,19 +22,19 @@ const PLACE_TODO: Record<Exclude<ActionablePlaceId, "veg_cart">, [todo: string, 
   helpline: ["Get money back", ""],
 };
 
-/** What each move costs you, and where to go to stop it. */
-const MOVE_STAKES: Record<MoveId, [cost: string, answer: string]> = {
-  read_messages: ["Helps him reset your payment PIN", "Block the SIM so it's no use to him"],
-  take_email: ["Makes him faster at everything", "You can't stop this one. Freeze the bank"],
-  take_chat: ["Lets him pretend to be you", "Block the SIM or warn Amma"],
-  ask_family: ["Amma would lose ₹6,000", "Warn Amma to stop it"],
-  reset_upi: ["Lets him send your money", "Block the SIM to stop it"],
-  send_money: ["You'd lose ₹12,000", "Freeze the bank to stop it"],
-  shop_card: ["You'd lose ₹8,000", "Freeze the bank to stop it"],
-  go_dark: ["Can't be locked while offline", "He gets no codes either"],
-  come_online: ["He can receive codes again", "A waiting lock will land"],
-  move_sim: ["Gets your codes on his own phone", "Block the SIM to stop it"],
-  guess_pin: ["Would open the phone again", "Close the other routes while he's busy"],
+/** What each move would cost you. What to do about it comes from the rules, live. */
+const MOVE_COST: Record<MoveId, string> = {
+  read_messages: "Helps him reset your payment PIN",
+  take_email: "Makes him faster at everything",
+  take_chat: "Lets him pretend to be you",
+  ask_family: "Amma would lose ₹6,000",
+  reset_upi: "Lets him send your money",
+  send_money: "You'd lose ₹12,000",
+  shop_card: "You'd lose ₹8,000",
+  go_dark: "The phone can't be locked while offline",
+  come_online: "Codes will reach him again",
+  move_sim: "Gets your codes on his own phone",
+  guess_pin: "Would open the phone again",
 };
 
 const MOVE_ICON: Record<MoveId, IconName> = {
@@ -90,6 +90,27 @@ export type PromptView = {
   quick: { progress: number; known: boolean } | null;
 } | null;
 
+export type HudView = {
+  dt: number;
+  project: (id: PlaceId) => ScreenPoint | null;
+  metres: (id: PlaceId) => number;
+  near: PlaceId | null;
+  lost: (id: PlaceId) => boolean;
+  can: (id: ActionablePlaceId) => boolean;
+  prompt: PromptView;
+  promptAt: ScreenPoint | null;
+  player: ScreenPoint | null;
+  stamina: number;
+  exhausted: boolean;
+  /** What to do about his current move, worked out from the rules at this moment. */
+  advice: string;
+  /** Seconds left to report the last payment, or 0. */
+  reportIn: number;
+  busy: boolean;
+  over: boolean;
+  cornered: boolean;
+};
+
 type Marker = {
   root: HTMLElement;
   arrow: HTMLElement;
@@ -134,6 +155,8 @@ export class Hud {
   private quickRing: SVGCircleElement | null = null;
   private line: HTMLElement;
   private card: HTMLElement;
+  private guessed: HTMLElement;
+  private guessTimer = 0;
   private help: HTMLElement;
   private stamina: SVGSVGElement;
   private staminaArc: SVGCircleElement;
@@ -192,11 +215,14 @@ export class Hud {
     this.staminaArc = this.stamina.querySelector(".arc") as SVGCircleElement;
     this.root.appendChild(this.stamina);
 
+    this.guessed = el("p", "hud-guess is-gone", this.root);
+    this.guessed.setAttribute("aria-live", "polite");
     this.line = el("p", "hud-line", this.root);
     this.line.setAttribute("aria-live", "polite");
 
     this.help = el("div", "hud-help", this.root);
     this.help.innerHTML = `<div class="hud-help-keys"><i></i>${keycap("W", 30)}<i></i>${keycap("A", 30)}${keycap("S", 30)}${keycap("D", 30)}</div><span>to run</span>${keycap("Shift", 30)}<span>to sprint, or click where you want to go</span>`;
+    if (window.matchMedia?.("(pointer: coarse)").matches) this.help.innerHTML = "<span>Drag anywhere to move. At a shop, hold the round button.</span>";
 
     this.card = el("div", "hud-card", this.root);
     const name = el("div", "hud-card-title", this.card);
@@ -210,6 +236,14 @@ export class Hud {
 
   hideHelp(): void {
     this.help.classList.add("is-gone");
+  }
+
+  /** Shows what his prediction just cost him or you. */
+  guess(result: "hit" | "miss"): void {
+    this.guessed.textContent = result === "hit" ? "He expected you there. He's 30% faster on this one." : "He didn't expect that. You gained 2 seconds.";
+    this.guessed.className = `hud-guess is-${result}`;
+    window.clearTimeout(this.guessTimer);
+    this.guessTimer = window.setTimeout(() => this.guessed.classList.add("is-gone"), 3600);
   }
 
   say(text: string, tone: "normal" | "bad" | "good"): void {
@@ -234,27 +268,34 @@ export class Hud {
     };
   }
 
-  private updateMarkers(run: Run, project: (id: PlaceId) => ScreenPoint | null, metres: (id: PlaceId) => number, near: PlaceId | null, lost: (id: PlaceId) => boolean, can: (id: ActionablePlaceId) => boolean): void {
+  private updateMarkers(run: Run, view: HudView): void {
+    const { project, metres, near, lost, can } = view;
     const w = this.root.clientWidth;
     const h = this.root.clientHeight;
-    const threat = run.thiefPhase === "idle" ? {} : placeThreat(run);
+    // Once he commits, only the place he's really attacking stays lit.
+    const threat: Partial<Record<PlaceId, number>> =
+      run.thiefPhase === "telegraph" ? placeThreat(run) : run.thiefPhase === "acting" && run.activeMove ? Object.fromEntries(moveTargets(run.activeMove).map((id) => [id, 1])) : {};
     const compact = w < 720;
-    const top = compact ? 112 : 104;
+    const short = h < 520;
+    const top = compact ? 172 : short ? 118 : 104;
     const side = compact ? 36 : 58;
-    const bottom = compact ? 282 : 152;
+    const bottom = short ? 96 : compact ? 300 : 152;
+    const panel = { right: compact ? 262 : 400, top: h - (short ? 190 : compact ? 282 : 292) };
 
+    // The place you're standing at has its own prompt, so it doesn't need a marker as well.
+    const onDone = (id: PlaceId) => routeCut(run, id);
     for (const [id, m] of this.markers) {
       const p = can(id) ? project(id) : null;
-      if (!p) {
+      if (!p || (near === id && !onDone(id))) {
         m.root.style.display = "none";
         continue;
       }
       m.root.style.display = "";
-      const heat = run.thiefPhase === "acting" ? (threat[id] ?? 0) : (threat[id] ?? 0);
+      const heat = threat[id] ?? 0;
       const watched = run.ownerPrediction === id && run.thiefPhase !== "idle" && !run.activePredictionResolved;
       const safe = routeCut(run, id);
       const gone = lost(id);
-      const onScreen = p.inside && p.x > 34 && p.x < w - side && p.y > (compact ? 84 : 78) && p.y < h - 40;
+      const onScreen = p.inside && p.x > 34 && p.x < w - side && p.y > (compact ? 150 : short ? 96 : 78) && p.y < h - 40;
 
       let x = p.x - 14;
       let y = p.y;
@@ -270,10 +311,10 @@ export class Hud {
         y = cy + dy * s;
         m.arrow.style.transform = `rotate(${Math.atan2(dy, dx) + Math.PI / 2}rad) translateY(-33px)`;
       }
-      if (!onScreen && y > h - (compact ? 282 : 292) && x < (compact ? 262 : 400)) {
+      if (!onScreen && y > panel.top && x < panel.right) {
         // Leave the thief's panel readable.
-        if (p.x < side) y = h - (compact ? 282 : 292);
-        else x = Math.max(x, compact ? 262 : 400);
+        if (p.x < side) y = panel.top;
+        else x = panel.right;
       }
       m.root.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
       const state = [onScreen ? "on" : "off", safe ? "safe" : gone ? "lost" : "open", heat > 0.02 ? "hot" : "", watched ? "watched" : "", near === id ? "near" : ""].join(" ");
@@ -284,7 +325,8 @@ export class Hud {
       }
       m.ring.style.strokeDashoffset = `${RING * (1 - Math.min(1, heat))}`;
       const todo = id === "veg_cart" ? `Get ${run.item}` : PLACE_TODO[id][safe ? 1 : 0];
-      const name = watched ? "He expects you here" : safe || onScreen ? todo : `${todo} ${Math.round(metres(id))}m`;
+      const where = id === "helpline" ? ` ${view.reportIn}s left` : compact || short ? "" : ` ${Math.round(metres(id))}m`;
+      const name = watched ? "He expects you here" : safe || (onScreen && id !== "helpline") ? todo : todo + where;
       if (m.text.textContent !== name) m.text.textContent = name;
     }
 
@@ -299,8 +341,7 @@ export class Hud {
       for (let k = 0; k < 6; k += 1) {
         const clash = placed.find((q) => Math.abs(q.x - x) < 84 && Math.abs(q.y - y) < 76);
         if (!clash) break;
-        const panel = h - (compact ? 282 : 292);
-        if (x <= side + 1 && clash.y + 78 > panel) {
+        if (x <= side + 1 && clash.y + 78 > panel.top) {
           y = clash.y;
           x = clash.x + 142;
         } else if (x <= side + 1 || x >= w - side - 1) y = clash.y + (y >= clash.y ? 78 : -78);
@@ -314,9 +355,12 @@ export class Hud {
     }
   }
 
-  private updateMind(run: Run, dt: number, can: (id: ActionablePlaceId) => boolean): void {
+  private updateMind(run: Run, view: HudView): void {
+    const { dt } = view;
+    this.mind.classList.toggle("is-over", view.over);
+    if (view.over) return;
     const phase = run.thiefPhase;
-    const key = phase === "telegraph" ? `t${JSON.stringify(run.moveProbabilities)}` : phase === "acting" ? `a${run.activeMove}` : "idle";
+    const key = phase === "telegraph" ? `t${JSON.stringify(run.moveProbabilities)}` : phase === "acting" ? `a${run.activeMove}` : view.cornered ? "cornered" : "idle";
     if (key !== this.mindKey) {
       this.mindKey = key;
       this.mindBars = [];
@@ -338,17 +382,18 @@ export class Hud {
         this.mindRows.innerHTML = `<div class="mind-row is-live">${iconMarkup(MOVE_ICON[run.activeMove], 24)}<span class="mind-name"></span><span class="mind-value"></span><span class="mind-track"><i></i></span></div><p class="mind-cost"></p><p class="mind-answer">${iconMarkup("arrow", 18)}<span></span></p>`;
         this.mindRows.querySelector(".mind-name")!.textContent = MOVE_DOING[run.activeMove];
         this.mindFill = this.mindRows.querySelector("i");
-        const [cost, plain] = MOVE_STAKES[run.activeMove];
-        const lockHelps = (run.activeMove === "read_messages" || run.activeMove === "take_email") && !run.phoneLocked && can("tea_stall");
-        const answer = lockHelps ? "Lock the phone to stop it" : plain;
-        this.mindRows.querySelector(".mind-cost")!.textContent = cost;
-        this.mindRows.querySelector(".mind-answer span")!.textContent = answer;
+        this.mindRows.querySelector(".mind-cost")!.textContent = MOVE_COST[run.activeMove];
       } else {
         this.mind.className = "hud-mind is-looking";
-        this.mindTitle.textContent = "Looking through your phone";
-        this.mindRows.innerHTML = '<div class="mind-dots"><i></i><i></i><i></i></div>';
+        this.mindTitle.textContent = view.cornered ? "He's out of moves" : "Looking through your phone";
+        this.mindRows.innerHTML = view.cornered
+          ? `<p class="mind-answer">${iconMarkup("arrow", 18)}<span></span></p>`
+          : '<div class="mind-dots"><i></i><i></i><i></i></div>';
       }
     }
+    const answer = this.mindRows.querySelector(".mind-answer span");
+    const advice = phase === "acting" ? view.advice : view.cornered && view.reportIn > 0 ? `Get your money back at 1930: ${view.reportIn}s left` : "";
+    if (answer && answer.textContent !== advice) answer.textContent = advice;
     for (const b of this.mindBars) {
       const now = Number(b.bar.dataset.w ?? 0);
       const next = now + (b.share - now) * (1 - Math.exp(-6 * dt));
@@ -392,28 +437,22 @@ export class Hud {
     }
     if (this.promptRing) this.promptRing.style.strokeDashoffset = `${150.8 * (1 - Math.min(1, view.progress))}`;
     if (this.quickRing && view.quick) this.quickRing.style.strokeDashoffset = `${150.8 * (1 - Math.min(1, view.quick.progress))}`;
+    const w = this.root.clientWidth;
+    const h = this.root.clientHeight;
+    const tall = this.prompt.offsetHeight;
     const half = this.prompt.offsetWidth / 2 + 12;
-    const x = Math.max(half, Math.min(this.root.clientWidth - half, at.x));
-    const y = Math.min(this.root.clientHeight - this.prompt.offsetHeight - 92, at.y);
+    const short = h < 520;
+    const narrow = w < 720 && !short;
+    // Beside the thief's panel on a sideways phone; above it on an upright one.
+    const left = short ? this.mind.offsetWidth + 26 + half : half;
+    const x = Math.max(left, Math.min(w - half, at.x));
+    const floor = h - (short ? 108 : narrow ? this.mind.offsetHeight + 34 : 92);
+    const below = at.y;
+    const y = short ? Math.max(66, Math.min(floor - tall, below)) : below + tall <= floor ? below : Math.max(118, below - 122 - tall);
     this.prompt.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translateX(-50%)`;
   }
 
-  update(
-    run: Run,
-    view: {
-      dt: number;
-      project: (id: PlaceId) => ScreenPoint | null;
-      metres: (id: PlaceId) => number;
-      near: PlaceId | null;
-      lost: (id: PlaceId) => boolean;
-      can: (id: ActionablePlaceId) => boolean;
-      prompt: PromptView;
-      promptAt: ScreenPoint | null;
-      player: ScreenPoint | null;
-      stamina: number;
-      exhausted: boolean;
-    },
-  ): void {
+  update(run: Run, view: HudView): void {
     const level = Math.max(0, Math.min(1, run.battery / 24));
     this.batteryFill.setAttribute("y", (8 + 37 * (1 - level)).toFixed(2));
     const pct = `${Math.max(0, Math.ceil(run.battery))}%`;
@@ -436,8 +475,10 @@ export class Hud {
     if (this.money.textContent !== text) this.money.textContent = text;
 
 
-    this.updateMind(run, view.dt, view.can);
-    this.updateMarkers(run, view.project, view.metres, view.near, view.lost, view.can);
+    this.root.classList.toggle("is-busy", view.busy);
+    this.root.classList.toggle("has-prompt", view.prompt !== null);
+    this.updateMind(run, view);
+    this.updateMarkers(run, view);
     this.updatePrompt(view.prompt, view.promptAt);
 
     const showStamina = view.stamina < 0.985 && view.player;

@@ -86,7 +86,7 @@ function simulateBotRun(
       if (actionRemaining <= 0) {
         const place = order[targetIdx];
         if (firstTimer && (place === "sim_shop" || place === "bank") && rng() < 0.55) {
-          triggerCodeTrap(run, place);
+          triggerCodeTrap(run, setup, place);
         }
         performPlaceAction(run, setup, place);
         acting = false;

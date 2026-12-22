@@ -18,8 +18,10 @@ export function behindTheScenes(telemetry: AiTelemetry): HTMLDetailsElement {
   const rows = [
     `Thief decisions: ${telemetry.decisionCalls} (${telemetry.geminiDecisions} live AI, ${telemetry.localFallbacks} local)`,
     `Average reply: ${average} ms`,
-    `Opening: ${telemetry.openingSource}. Review: ${telemetry.reviewSource}.`,
   ];
+  const named = { gemini: "live AI", handwritten: "handwritten" } as const;
+  if (telemetry.openingSource) rows.push(`Messages on the bus: ${named[telemetry.openingSource]}`);
+  if (telemetry.reviewSource) rows.push(`The review: ${named[telemetry.reviewSource]}`);
   if (telemetry.lastFallbackReason) rows.push(`Last fallback: ${telemetry.lastFallbackReason}`);
   for (const row of rows) {
     const line = document.createElement("p");
@@ -53,5 +55,19 @@ export function createPauseOverlay(isMuted: boolean, telemetry: AiTelemetry, cal
   );
   panel.append(title, signButton("Keep running", "run", callbacks.onResume), list, behindTheScenes(telemetry));
   backdrop.appendChild(panel);
+  // Keep Tab inside the panel until the player leaves it.
+  backdrop.addEventListener("keydown", (e) => {
+    if (e.key !== "Tab") return;
+    const stops = [...backdrop.querySelectorAll<HTMLElement>("button, summary")];
+    const first = stops[0];
+    const last = stops[stops.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  });
   return backdrop;
 }
