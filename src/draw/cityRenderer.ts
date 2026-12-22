@@ -262,7 +262,7 @@ export function renderCityScene(
 
     // Doorway mat.
     const matX = place.doorX * TILE_SIZE + 8;
-    const matY = by + bh - 6;
+    const matY = by + bh;
     ctx.fillStyle = secured
       ? PALETTE.safeGreen
       : simLunchClosed
@@ -270,7 +270,7 @@ export function renderCityScene(
         : lost
           ? "#3B1D1B"
           : PALETTE.signYellow;
-    ctx.fillRect(matX, matY, TILE_SIZE - 16, 12);
+    ctx.fillRect(matX, matY, TILE_SIZE - 16, 10);
 
     // Painted SIM shop recharge counters.
     if (place.id === "sim_shop") {

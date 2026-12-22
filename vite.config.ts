@@ -1,4 +1,7 @@
 import { defineConfig } from "vite";
+import { pathToFileURL } from "node:url";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 function readBody(req: IncomingMessage): Promise<string> {
@@ -10,15 +13,16 @@ function readBody(req: IncomingMessage): Promise<string> {
   });
 }
 
-function attachLocalApiRoutes(middlewares: {
-  use: (path: string, handler: (req: IncomingMessage, res: ServerResponse) => void) => void;
-}) {
-  const routes: Record<string, string> = {
-    "/api/decide": "./api/decide.ts",
-    "/api/write": "./api/write.ts",
-  };
+type ApiHandler = (req: unknown, res: unknown) => Promise<void>;
 
-  for (const [route, modulePath] of Object.entries(routes)) {
+function attachApiMiddleware(
+  middlewares: {
+    use: (path: string, handler: (req: IncomingMessage, res: ServerResponse) => void) => void;
+  },
+  loadHandler: (route: "/api/decide" | "/api/write") => Promise<ApiHandler>,
+) {
+  const routes: Array<"/api/decide" | "/api/write"> = ["/api/decide", "/api/write"];
+  for (const route of routes) {
     middlewares.use(route, async (req, res) => {
       if (req.method !== "POST") {
         res.statusCode = 405;
@@ -27,16 +31,19 @@ function attachLocalApiRoutes(middlewares: {
         return;
       }
 
+      let parsed: unknown = {};
       try {
         const raw = await readBody(req);
-        let parsed: unknown = {};
-        if (raw.length > 0) {
-          parsed = JSON.parse(raw);
-        }
+        if (raw.length > 0) parsed = JSON.parse(raw);
+      } catch {
+        res.statusCode = 400;
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ error: "Invalid JSON body" }));
+        return;
+      }
 
-        const mod = (await import(/* @vite-ignore */ modulePath)) as {
-          default: (req: unknown, res: unknown) => Promise<void>;
-        };
+      try {
+        const handler = await loadHandler(route);
         const mockReq = {
           method: req.method,
           headers: req.headers,
@@ -63,12 +70,11 @@ function attachLocalApiRoutes(middlewares: {
             return mockRes;
           },
         };
-
-        await mod.default(mockReq, mockRes);
-      } catch {
-        res.statusCode = 400;
+        await handler(mockReq, mockRes);
+      } catch (err) {
+        res.statusCode = 500;
         res.setHeader("Content-Type", "application/json");
-        res.end(JSON.stringify({ error: "Invalid request body" }));
+        res.end(JSON.stringify({ error: err instanceof Error ? err.message : "API error" }));
       }
     });
   }
@@ -79,10 +85,34 @@ export default defineConfig({
     {
       name: "local-api-routes",
       configureServer(server) {
-        attachLocalApiRoutes(server.middlewares);
+        attachApiMiddleware(server.middlewares, async (route) => {
+          const mod = (await server.ssrLoadModule(`${route}.ts`)) as { default: ApiHandler };
+          return mod.default;
+        });
       },
       configurePreviewServer(server) {
-        attachLocalApiRoutes(server.middlewares);
+        const compiled = new Map<string, ApiHandler>();
+        attachApiMiddleware(server.middlewares, async (route) => {
+          const cached = compiled.get(route);
+          if (cached) return cached;
+          const esbuild = await import("esbuild");
+          const cacheDir = join(process.cwd(), "node_modules", ".vite-api");
+          mkdirSync(cacheDir, { recursive: true });
+          const outfile = join(cacheDir, `rml-${route.slice(5)}.mjs`);
+          await esbuild.build({
+            entryPoints: [`.${route}.ts`],
+            bundle: true,
+            platform: "node",
+            format: "esm",
+            packages: "external",
+            outfile,
+          });
+          const mod = (await import(`${pathToFileURL(outfile).href}?t=${Date.now()}`)) as {
+            default: ApiHandler;
+          };
+          compiled.set(route, mod.default);
+          return mod.default;
+        });
       },
     },
   ],

@@ -31,10 +31,10 @@ export function createVehicles(map: CityMap, seed: number, dense: boolean): Vehi
   let id = 1;
 
   const hLanes = [
-    { y: 11.6, dir: 1 },
-    { y: 12.8, dir: -1 },
-    { y: 27.6, dir: 1 },
-    { y: 28.8, dir: -1 },
+    { y: 11.45, dir: 1 },
+    { y: 13.05, dir: -1 },
+    { y: 27.45, dir: 1 },
+    { y: 29.05, dir: -1 },
   ];
   for (const lane of hLanes) {
     const count = dense ? 4 : 2;

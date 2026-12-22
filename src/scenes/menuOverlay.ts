@@ -55,7 +55,7 @@ export function createMenuOverlay(
     {
       id: "he_remembers",
       name: "He Remembers",
-      detail: "All protections on. Endless nights using your last five routes.",
+      detail: "All three settings on. Endless nights using your last five routes.",
       meta: `Streak ${progress.streak} · ${progress.pastRoutes.length} routes stored`,
     },
     {

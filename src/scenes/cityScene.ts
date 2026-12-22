@@ -58,6 +58,7 @@ export class CityScene {
   private statusIconsEl: Record<"lock" | "sim" | "email" | "family", HTMLElement>;
   private bottomCueEl: HTMLElement;
   private currentCardPlaceId: string | null = null;
+  private cardFeedback: { placeId: string; text: string; ok: boolean } | null = null;
   private muteBtn: HTMLButtonElement;
 
   constructor(
@@ -170,7 +171,9 @@ export class CityScene {
     this.bottomCueEl.textContent =
       run.rushEvent !== "none"
         ? `Rush Hour · ${this.rushEventLabel(run.rushEvent)}`
-        : "He has your phone. It's unlocked.";
+        : run.mode === "he_remembers"
+          ? "All three settings on. Lock it before he drains you."
+          : "He has your phone. It's unlocked.";
     shell.appendChild(this.bottomCueEl);
 
     // Touch controls for narrow / touch viewports.
@@ -347,6 +350,11 @@ export class CityScene {
       this.showBanner(result.message);
     }
 
+    this.cardFeedback = {
+      placeId,
+      text: result.callback ?? result.message,
+      ok: result.ok,
+    };
     this.currentCardPlaceId = null;
     this.updateHud();
     if (this.run.ended) {
@@ -358,6 +366,7 @@ export class CityScene {
     if (!place || place.id === "bus_stop") {
       this.actionPanelEl.classList.add("hidden");
       this.currentCardPlaceId = null;
+      this.cardFeedback = null;
       this.holdingAction = false;
       this.holdElapsed = 0;
       return;
@@ -377,6 +386,13 @@ export class CityScene {
     desc.className = "action-desc";
     desc.textContent = place.role;
     this.actionPanelEl.append(title, desc);
+
+    if (this.cardFeedback && this.cardFeedback.placeId === placeId) {
+      const fb = document.createElement("div");
+      fb.className = `action-feedback ${this.cardFeedback.ok ? "is-ok" : "is-fail"}`;
+      fb.textContent = this.cardFeedback.text;
+      this.actionPanelEl.appendChild(fb);
+    }
 
     if (placeId === "sim_shop") {
       const prompt = document.createElement("div");

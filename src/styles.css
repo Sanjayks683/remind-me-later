@@ -523,6 +523,26 @@ button:disabled {
   color: var(--quiet-blue);
 }
 
+.action-feedback {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  padding: 6px 9px;
+  border-radius: 5px;
+}
+
+.action-feedback.is-fail {
+  background: rgba(138, 28, 18, 0.35);
+  border: 1px solid var(--oxide-street);
+  color: var(--oxide-street);
+}
+
+.action-feedback.is-ok {
+  background: rgba(30, 107, 74, 0.35);
+  border: 1px solid #36a874;
+  color: var(--receipt-white);
+}
+
 .action-note {
   font-size: 13px;
   color: var(--receipt-white);
