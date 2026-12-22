@@ -14,5 +14,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "api", "test", "vite.config.ts", "vitest.config.ts"]
+  "include": ["src", "api", "netlify", "test", "vite.config.ts", "vitest.config.ts"]
 }
