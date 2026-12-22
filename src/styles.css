@@ -1,0 +1,52 @@
+:root {
+  --street: #10263a;
+  --street-deep: #0b1b29;
+  --street-card: #15314a;
+  --street-border: #264a6a;
+  --sign-yellow: #f2b705;
+  --sign-yellow-hover: #d9a404;
+  --oxide-light: #8a1c12;
+  --oxide-street: #ff9a85;
+  --safe-green: #1e6b4a;
+  --receipt-white: #ffffff;
+  --ink: #1d1a16;
+  --ink-muted: #524b42;
+  --quiet-blue: #9fb3c2;
+
+  --font-sign: "Yatra One", Georgia, serif;
+  --font-ui: "Mukta", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--street);
+  color: var(--receipt-white);
+  font-family: var(--font-ui);
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+#app {
+  width: 100%;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
