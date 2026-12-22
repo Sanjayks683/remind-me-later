@@ -2,6 +2,8 @@
 
 A browser game about the security prompt you keep postponing. Your phone gets snatched on a night bus, and you race an AI thief across a rainy Indian city to save your money, your email and your mother's trust before the phone's battery dies.
 
+Play live: https://remind-me-later-2k4k.netlify.app
+
 Made for LARPATHON, 22 December 2026. The brief was to turn a real daily problem into a playable game. Mine is pressing "Remind me later" every time my phone asks me to protect it.
 
 ## Play
@@ -65,6 +67,7 @@ The receipt lists what was really taken, and which prompts you really put off. I
     src/replay/   measures what each setting cost
     src/draw/     flat version for browsers without WebGL 2
     api/          the two server functions
+    netlify/      Netlify serverless adapters for /api/*
 
 The city is drawn in real time with three.js. Every texture, model and sound is made in code, so there are no asset files to load. It lowers its own detail if a computer can't keep up.
 
