@@ -1,4 +1,5 @@
 import type { AiTelemetry } from "../thief/client";
+import { quietButton, setQuiet, signButton } from "../ui/icons";
 
 export type PauseCallbacks = {
   onResume: () => void;
@@ -7,84 +8,50 @@ export type PauseCallbacks = {
   onBackToBus: () => void;
 };
 
-export function createPauseOverlay(
-  isMuted: boolean,
-  telemetry: AiTelemetry,
-  callbacks: PauseCallbacks,
-): HTMLElement {
-  const backdrop = document.createElement("div");
-  backdrop.className = "pause-backdrop";
-  backdrop.setAttribute("role", "dialog");
-  backdrop.setAttribute("aria-label", "Paused");
-
-  const card = document.createElement("div");
-  card.className = "pause-card";
-
-  const title = document.createElement("h2");
-  title.className = "pause-title";
-  title.textContent = "Paused";
-  card.appendChild(title);
-
-  const actions = document.createElement("div");
-  actions.className = "pause-actions";
-
-  const resumeBtn = document.createElement("button");
-  resumeBtn.type = "button";
-  resumeBtn.className = "btn-primary";
-  resumeBtn.textContent = "Keep running";
-  resumeBtn.addEventListener("click", callbacks.onResume);
-
-  const restartBtn = document.createElement("button");
-  restartBtn.type = "button";
-  restartBtn.className = "quiet-link";
-  restartBtn.textContent = "Start this night again";
-  restartBtn.addEventListener("click", callbacks.onRestartNight);
-
-  const soundBtn = document.createElement("button");
-  soundBtn.type = "button";
-  soundBtn.className = "quiet-link";
-  soundBtn.textContent = isMuted ? "Sound: off" : "Sound: on";
-  soundBtn.addEventListener("click", () => {
-    const muted = callbacks.onToggleMute();
-    soundBtn.textContent = muted ? "Sound: off" : "Sound: on";
-  });
-
-  const busBtn = document.createElement("button");
-  busBtn.type = "button";
-  busBtn.className = "quiet-link";
-  busBtn.textContent = "Back to the bus";
-  busBtn.addEventListener("click", callbacks.onBackToBus);
-
-  actions.append(resumeBtn, restartBtn, soundBtn, busBtn);
-  card.appendChild(actions);
-
+export function behindTheScenes(telemetry: AiTelemetry): HTMLDetailsElement {
   const details = document.createElement("details");
-  details.className = "behind-scenes";
+  details.className = "behind";
   const summary = document.createElement("summary");
   summary.textContent = "Behind the scenes";
   const body = document.createElement("div");
-  body.className = "behind-scenes-body";
-
-  const avgMs =
-    telemetry.decisionCalls > 0
-      ? Math.round(telemetry.totalLatencyMs / telemetry.decisionCalls)
-      : 0;
+  const average = telemetry.decisionCalls > 0 ? Math.round(telemetry.totalLatencyMs / telemetry.decisionCalls) : 0;
   const rows = [
-    `Decision calls: ${telemetry.decisionCalls} (${telemetry.geminiDecisions} live, ${telemetry.localFallbacks} local)`,
-    `Average latency: ${avgMs} ms`,
-    `Opening: ${telemetry.openingSource} · Review: ${telemetry.reviewSource}`,
+    `Thief decisions: ${telemetry.decisionCalls} (${telemetry.geminiDecisions} live AI, ${telemetry.localFallbacks} local)`,
+    `Average reply: ${average} ms`,
+    `Opening: ${telemetry.openingSource}. Review: ${telemetry.reviewSource}.`,
   ];
-  if (telemetry.lastFallbackReason) {
-    rows.push(`Last fallback: ${telemetry.lastFallbackReason}`);
-  }
+  if (telemetry.lastFallbackReason) rows.push(`Last fallback: ${telemetry.lastFallbackReason}`);
   for (const row of rows) {
-    const line = document.createElement("div");
+    const line = document.createElement("p");
     line.textContent = row;
     body.appendChild(line);
   }
   details.append(summary, body);
-  card.appendChild(details);
+  return details;
+}
 
-  backdrop.appendChild(card);
+export function createPauseOverlay(isMuted: boolean, telemetry: AiTelemetry, callbacks: PauseCallbacks): HTMLElement {
+  const backdrop = document.createElement("div");
+  backdrop.className = "pause";
+  backdrop.setAttribute("role", "dialog");
+  backdrop.setAttribute("aria-modal", "true");
+  backdrop.setAttribute("aria-label", "Paused");
+
+  const panel = document.createElement("div");
+  panel.className = "pause-panel";
+  const title = document.createElement("h2");
+  title.textContent = "Paused";
+  const list = document.createElement("div");
+  list.className = "pause-list";
+  list.append(
+    quietButton("Start this night again", "restart", callbacks.onRestartNight),
+    quietButton(isMuted ? "Sound off" : "Sound on", isMuted ? "mute" : "sound", (b) => {
+      const muted = callbacks.onToggleMute();
+      setQuiet(b, muted ? "Sound off" : "Sound on", muted ? "mute" : "sound");
+    }),
+    quietButton("Back to the bus", "bus", callbacks.onBackToBus),
+  );
+  panel.append(title, signButton("Keep running", "run", callbacks.onResume), list, behindTheScenes(telemetry));
+  backdrop.appendChild(panel);
   return backdrop;
 }

@@ -1,10 +1,11 @@
-import { applyMove, codesReadable, getLegalMoves, getMoveDuration } from "./moves";
+import { applyMove, canContinueMove, codesReadable, getLegalMoves, getMoveDuration } from "./moves";
 import { pickRushEvent } from "./places";
 import { mulberry32 } from "./rng";
 import {
   ACTIONABLE_PLACES,
   CODE_TRAP_SPEEDUP_SECONDS,
   HELPLINE_WINDOW_SECONDS,
+  MAX_REMOTE_LOCKS,
   MAX_RUN_SECONDS,
   STARTING_BALANCE,
   STARTING_BATTERY,
@@ -84,6 +85,7 @@ export function createRun(options: CreateRunOptions): Run {
     online: true,
     phoneLocked: false,
     lockWaiting: false,
+    locksUsed: 0,
     sim: "working",
     email: "yours",
     chat: "yours",
@@ -156,7 +158,9 @@ export function buildDecisionPayload(
     lastPaymentFailed: run.lastPaymentFailed,
     legalMoves: getLegalMoves(run, setup),
     unvisitedPlaces: getUnvisitedPlaces(run),
-    pastRoutes: run.mode === "he_remembers" ? pastRoutes.slice(-5) : [],
+    // He starts learning your habits on the night the eye first opens.
+    pastRoutes: run.mode !== "rush_hour" && isEyeEnabled(run.mode, run.night) ? pastRoutes.slice(-5) : [],
+    stopsTonight: [...run.visitedPlaces],
   };
 }
 
@@ -226,6 +230,7 @@ export function finishRun(run: Run, reason: "locked_out" | "battery_dead"): void
 
 export type StepOutcome = {
   completedMove: MoveId | null;
+  brokenMove: MoveId | null;
   startedMove: MoveId | null;
   needsDecision: boolean;
   endedNow: boolean;
@@ -234,6 +239,7 @@ export type StepOutcome = {
 export function stepRun(run: Run, setup: Setup, dt: number): StepOutcome {
   const outcome: StepOutcome = {
     completedMove: null,
+    brokenMove: null,
     startedMove: null,
     needsDecision: false,
     endedNow: false,
@@ -263,6 +269,16 @@ export function stepRun(run: Run, setup: Setup, dt: number): StepOutcome {
     return outcome;
   }
 
+  if (run.thiefPhase === "telegraph" && run.activeMove && !getLegalMoves(run, setup).includes(run.activeMove)) {
+    // What he had settled on is no longer possible, so he has to think again.
+    run.thiefPhase = "idle";
+    run.activeMove = null;
+    run.telegraphRemaining = 0;
+    run.moveProbabilities = {};
+    outcome.needsDecision = true;
+    return outcome;
+  }
+
   if (run.thiefPhase === "telegraph") {
     run.telegraphRemaining -= safeDt;
     if (run.telegraphRemaining <= 0) {
@@ -286,6 +302,18 @@ export function stepRun(run: Run, setup: Setup, dt: number): StepOutcome {
         detail: `Starting ${move}`,
       });
     }
+    return outcome;
+  }
+
+  if (run.thiefPhase === "acting" && run.activeMove && !canContinueMove(run.activeMove, run, setup)) {
+    // The player closed this route while he was using it, so the attempt dies on the spot.
+    outcome.brokenMove = run.activeMove;
+    run.activeMove = null;
+    run.activeMoveRemaining = 0;
+    run.activeMoveTotal = 0;
+    run.moveProbabilities = {};
+    run.thiefPhase = "idle";
+    outcome.needsDecision = true;
     return outcome;
   }
 
@@ -365,10 +393,11 @@ function recordVisit(run: Run, place: ActionablePlaceId): void {
 
 export function laterMessage(run: Run, key: SettingKey, label: string): string {
   const prompt = run.prompts[key];
+  const plural = key === "paperCodes";
   if (prompt && !prompt.enabled && prompt.pressedAt) {
-    return `${label} was never turned on. You pressed Later at ${prompt.pressedAt}.`;
+    return `${label} ${plural ? "were never written down" : "was never turned on"}. You pressed Later at ${prompt.pressedAt}.`;
   }
-  return `${label} is off.`;
+  return plural ? `${label} were never written down.` : `${label} was never turned on.`;
 }
 
 export type PlaceActionResult = {
@@ -406,6 +435,11 @@ export function performPlaceAction(
         run.log.push({ time: run.time, kind: "player_lock_failed", place, detail: cb });
         return { ok: false, message: cb, callback: cb, prediction };
       }
+      if (run.locksUsed >= MAX_REMOTE_LOCKS) {
+        const msg = "A phone can only be locked twice in a day. You've used both.";
+        run.log.push({ time: run.time, kind: "player_lock_failed", place, detail: msg });
+        return { ok: false, message: msg, prediction };
+      }
       if (!run.online) {
         run.lockWaiting = true;
         const msg = "He's gone offline. It will lock when he comes back.";
@@ -413,16 +447,13 @@ export function performPlaceAction(
         return { ok: true, message: msg, prediction };
       }
       run.phoneLocked = true;
-      run.log.push({
-        time: run.time,
-        kind: "player_lock",
-        place,
-        detail: "Locked. He can see the screen but not open it.",
-      });
+      run.locksUsed += 1;
+      const locked = "Locked. That buys you time while he guesses the PIN.";
+      run.log.push({ time: run.time, kind: "player_lock", place, detail: locked });
       if (getLegalMoves(run, setup).length === 0) {
         finishRun(run, "locked_out");
       }
-      return { ok: true, message: "Locked. He can see the screen but not open it.", prediction };
+      return { ok: true, message: locked, prediction };
     }
 
     case "sim_shop": {

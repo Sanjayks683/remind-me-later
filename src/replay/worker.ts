@@ -7,10 +7,11 @@ type WorkerInput = {
   setup: Setup;
   route: ActionablePlaceId[];
   trials: number;
+  night: number;
 };
 
 self.onmessage = (event: MessageEvent<WorkerInput>) => {
-  const { seed, mode, setup, route, trials } = event.data;
-  const results = measureLaterCostsSync(seed, mode, setup, route, trials);
+  const { seed, mode, setup, route, trials, night } = event.data;
+  const results = measureLaterCostsSync(seed, mode, setup, route, trials, night);
   self.postMessage(results);
 };

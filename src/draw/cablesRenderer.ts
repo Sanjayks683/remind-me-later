@@ -33,6 +33,8 @@ function moveTargetPlaces(move: MoveId): PlaceId[] {
       return ["tea_stall"];
     case "move_sim":
       return ["sim_shop"];
+    case "guess_pin":
+      return ["tea_stall"];
   }
 }
 

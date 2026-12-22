@@ -1,5 +1,8 @@
-import type { GameAudio } from "../sound/audio";
 import type { BusScenario, ModeId, PromptDecision, SettingKey, Setup } from "../rules/types";
+import type { GameAudio } from "../sound/audio";
+import { BusWindow } from "../stage/busWindow";
+import { icon, iconMarkup, modeButton, quietButton, setQuiet, signButton, type IconName } from "../ui/icons";
+import { busTime } from "../ui/storyClock";
 
 export type BusOutcome = {
   setup: Setup;
@@ -7,400 +10,321 @@ export type BusOutcome = {
   scenario: BusScenario;
 };
 
-type PromptDef = {
-  key: SettingKey;
-  title: string;
-  body: string;
-};
+type PromptDef = { key: SettingKey; glyph: IconName; title: string; body: string };
 
 const PROMPTS: PromptDef[] = [
   {
     key: "theftProtection",
+    glyph: "shield",
     title: "Protect this phone if it's stolen?",
-    body: "Turns on Remote Lock and hides message previews.",
+    body: "Lets you lock it from any other phone, and hides messages on the lock screen.",
   },
   {
     key: "simPin",
+    glyph: "sim",
     title: "Set a SIM PIN?",
-    body: "Stops anyone moving your SIM into another phone.",
+    body: "Stops anyone using your SIM in another phone.",
   },
   {
     key: "paperCodes",
+    glyph: "paper",
     title: "Save backup codes on paper?",
-    body: "Lets you recover your email if you lose this phone.",
+    body: "Gets your email back if you lose this phone.",
   },
 ];
 
-function formatClock(date: Date): string {
-  return date
-    .toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true })
-    .toUpperCase();
-}
+export type BusOptions = {
+  scenario: BusScenario;
+  audio: GameAudio;
+  setup: Setup;
+  seed: number;
+  night: number;
+  onStart: () => void;
+  onComplete: (outcome: BusOutcome) => void;
+  onSelectMode: (mode: ModeId) => void;
+  onStartOver: () => void;
+  onToggleMute: () => boolean;
+};
 
 export class BusScene {
-  private root: HTMLElement;
-  private audio: GameAudio;
   private scenario: BusScenario;
-  private onComplete: (outcome: BusOutcome) => void;
-  private onSelectMode: (mode: ModeId) => void;
-  private onToggleMute: () => boolean;
-  private setup: Setup = { theftProtection: false, simPin: false, paperCodes: false };
+  private setup: Setup;
   private prompts: Partial<Record<SettingKey, PromptDecision>> = {};
-  private started = false;
+  private window: BusWindow;
+  private screen: HTMLElement;
+  private phone: HTMLElement;
+  private body: HTMLElement;
+  private clock: HTMLElement;
+  private feed: HTMLElement | null = null;
+  private replies: HTMLElement | null = null;
+  private sheet: HTMLElement | null = null;
+  private started = 0;
   private snatched = false;
   private destroyed = false;
   private timers: number[] = [];
-  private setupDoneCount = 0;
-  private activeSetupTimer: number | null = null;
-  private feedEl: HTMLElement | null = null;
-  private replySlotEl: HTMLElement | null = null;
-  private promptSlotEl: HTMLElement | null = null;
-  private phoneEl: HTMLElement | null = null;
-  private screenEl: HTMLElement | null = null;
-  private soundLinkEl: HTMLButtonElement | null = null;
-  private promptIndex = 0;
-  private snatchDelayMs = 20000;
+  private saving: number | null = null;
+  private nextPrompt = 0;
+  private pointer = { x: 0, y: 0 };
 
   constructor(
-    container: HTMLElement,
-    scenario: BusScenario,
-    audio: GameAudio,
-    initialSetup: Setup,
-    seed: number,
-    onComplete: (outcome: BusOutcome) => void,
-    onSelectMode: (mode: ModeId) => void,
-    onToggleMute: () => boolean,
+    private root: HTMLElement,
+    private options: BusOptions,
   ) {
-    this.root = container;
-    this.scenario = scenario;
-    this.audio = audio;
-    this.setup = { ...initialSetup };
-    this.onComplete = onComplete;
-    this.onSelectMode = onSelectMode;
-    this.onToggleMute = onToggleMute;
-    this.snatchDelayMs = 18000 + (Math.abs(seed) % 6000);
-    this.renderLockScreen();
+    this.scenario = options.scenario;
+    this.setup = { ...options.setup };
+    const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+
+    this.root.innerHTML = "";
+    this.screen = document.createElement("div");
+    this.screen.className = "bus";
+    this.window = new BusWindow(still);
+    this.screen.appendChild(this.window.canvas);
+
+    const copy = document.createElement("div");
+    copy.className = "start-copy";
+    copy.innerHTML = `<h1>Remind<br>Me Later</h1><p>A game about the button you press every day.</p>`;
+    const begin = signButton("Pick up your phone", "phone", () => this.start());
+    copy.appendChild(begin);
+
+    const menu = document.createElement("nav");
+    menu.className = "start-menu";
+    menu.setAttribute("aria-label", "Other ways to play");
+    const pick = (mode: ModeId) => () => {
+      options.audio.unlock();
+      options.audio.playTap();
+      options.onSelectMode(mode);
+    };
+    menu.append(modeButton("He Remembers", "The thief learns your routes", "eye", pick("he_remembers")), modeButton("Rush Hour", "Every shop has moved", "rush", pick("rush_hour")));
+    const sound = quietButton(options.audio.isMuted() ? "Sound off" : "Sound on", options.audio.isMuted() ? "mute" : "sound", (b) => {
+      const muted = options.onToggleMute();
+      setQuiet(b, muted ? "Sound off" : "Sound on", muted ? "mute" : "sound");
+    });
+    menu.append(sound);
+    if (options.night > 1) {
+      const note = document.createElement("p");
+      note.className = "start-night";
+      note.textContent = `You've reached night ${options.night}.`;
+      copy.appendChild(note);
+      menu.append(quietButton("Start again from night 1", "restart", () => options.onStartOver()));
+    }
+    copy.appendChild(menu);
+    this.screen.appendChild(copy);
+
+    const rig = document.createElement("div");
+    rig.className = "phone-rig";
+    this.phone = document.createElement("div");
+    this.phone.className = "phone";
+    this.phone.innerHTML = `<div class="phone-glass"><div class="phone-status"><span class="phone-clock"></span><i class="phone-camera"></i><span class="phone-icons">${iconMarkup("online", 18)}${iconMarkup("battery", 20)}<b>24%</b></span></div><div class="phone-body"></div><i class="phone-glare"></i></div>`;
+    this.clock = this.phone.querySelector(".phone-clock")!;
+    this.body = this.phone.querySelector(".phone-body")!;
+    this.clock.textContent = busTime(0);
+    this.body.innerHTML = `<div class="lock"><div class="lock-time">8:45</div><div class="lock-date">Tuesday 22 December</div><div class="lock-note">${iconMarkup("shield", 24)}<span><b>Finish protecting your phone</b><small>Reminded 41 times</small></span></div></div>`;
+    rig.appendChild(this.phone);
+    this.screen.appendChild(rig);
+    this.root.appendChild(this.screen);
+    this.screen.addEventListener("pointermove", this.onPointer);
+    this.tilt();
+  }
+
+  private onPointer = (e: PointerEvent) => {
+    this.pointer.x = e.clientX / window.innerWidth - 0.5;
+    this.pointer.y = e.clientY / window.innerHeight - 0.5;
+    this.tilt();
+  };
+
+  private tilt(): void {
+    const settle = this.started ? 0.45 : 1;
+    this.phone.style.setProperty("--ry", `${((this.started ? 0 : -13) + this.pointer.x * 12 * settle).toFixed(2)}deg`);
+    this.phone.style.setProperty("--rx", `${((this.started ? 0 : 4) - this.pointer.y * 9 * settle).toFixed(2)}deg`);
   }
 
   public destroy(): void {
     this.destroyed = true;
     this.clearTimers();
-    this.audio.stopBusAmbience();
+    this.screen.removeEventListener("pointermove", this.onPointer);
+    this.window.dispose();
+    this.options.audio.stopBusAmbience();
   }
 
   public updateScenario(scenario: BusScenario): void {
-    if (this.started) return;
-    this.scenario = scenario;
+    if (!this.started) this.scenario = scenario;
   }
 
   private clearTimers(): void {
     for (const id of this.timers) window.clearTimeout(id);
     this.timers = [];
-    if (this.activeSetupTimer !== null) {
-      window.clearInterval(this.activeSetupTimer);
-      this.activeSetupTimer = null;
-    }
+    if (this.saving !== null) window.clearInterval(this.saving);
+    this.saving = null;
   }
 
-  private schedule(fn: () => void, ms: number): void {
-    const id = window.setTimeout(() => {
-      if (!this.destroyed && !this.snatched) fn();
-    }, ms);
-    this.timers.push(id);
+  private after(ms: number, fn: () => void): void {
+    this.timers.push(
+      window.setTimeout(() => {
+        if (!this.destroyed && !this.snatched) fn();
+      }, ms),
+    );
   }
 
-  private renderLockScreen(): void {
-    this.root.innerHTML = "";
-    const screen = document.createElement("div");
-    screen.className = "bus-screen";
-    this.screenEl = screen;
-
-    const lights = document.createElement("div");
-    lights.className = "bus-lights";
-    for (let i = 0; i < 6; i += 1) {
-      const lamp = document.createElement("span");
-      lamp.className = "passing-lamp";
-      lamp.style.animationDelay = `${-i * 0.9}s`;
-      lights.appendChild(lamp);
-    }
-    screen.appendChild(lights);
-
-    const center = document.createElement("div");
-    center.className = "bus-center";
-
-    // Subtle hand holding the phone silhouette.
-    const handWrap = document.createElement("div");
-    handWrap.className = "phone-hand-wrap";
-
-    const phone = document.createElement("div");
-    phone.className = "bus-phone is-lockscreen";
-    this.phoneEl = phone;
-
-    const notch = document.createElement("div");
-    notch.className = "phone-notch";
-    const statusTime = document.createElement("span");
-    statusTime.textContent = formatClock(new Date());
-    const statusBat = document.createElement("span");
-    statusBat.textContent = "24%";
-    notch.append(statusTime, statusBat);
-    phone.appendChild(notch);
-
-    const body = document.createElement("div");
-    body.className = "phone-body";
-
-    const lockView = document.createElement("div");
-    lockView.className = "lock-view";
-
-    const title = document.createElement("h1");
-    title.className = "lock-title";
-    title.textContent = "Remind Me Later";
-
-    const pickBtn = document.createElement("button");
-    pickBtn.type = "button";
-    pickBtn.className = "btn-primary lock-start-btn";
-    pickBtn.textContent = "Pick up your phone";
-    pickBtn.addEventListener("click", () => this.startBusRide(lockView, body));
-
-    lockView.append(title, pickBtn);
-    body.appendChild(lockView);
-    phone.appendChild(body);
-    handWrap.appendChild(phone);
-    center.appendChild(handWrap);
-    screen.appendChild(center);
-
-    // Bottom edge plain text links only (DESIGN.md §4 Start).
-    const bottomLinks = document.createElement("nav");
-    bottomLinks.className = "start-bottom-links";
-    bottomLinks.setAttribute("aria-label", "Other modes and sound");
-
-    const leftLinks = document.createElement("div");
-    leftLinks.className = "start-mode-links";
-
-    const heBtn = document.createElement("button");
-    heBtn.type = "button";
-    heBtn.className = "quiet-link";
-    heBtn.textContent = "He Remembers";
-    heBtn.addEventListener("click", () => {
-      this.audio.unlock();
-      this.onSelectMode("he_remembers");
-    });
-
-    const rushBtn = document.createElement("button");
-    rushBtn.type = "button";
-    rushBtn.className = "quiet-link";
-    rushBtn.textContent = "Rush Hour";
-    rushBtn.addEventListener("click", () => {
-      this.audio.unlock();
-      this.onSelectMode("rush_hour");
-    });
-
-    leftLinks.append(heBtn, rushBtn);
-
-    const soundBtn = document.createElement("button");
-    soundBtn.type = "button";
-    soundBtn.className = "quiet-link";
-    soundBtn.textContent = this.audio.isMuted() ? "Sound: off" : "Sound: on";
-    soundBtn.addEventListener("click", () => {
-      const muted = this.onToggleMute();
-      soundBtn.textContent = muted ? "Sound: off" : "Sound: on";
-    });
-    this.soundLinkEl = soundBtn;
-
-    bottomLinks.append(leftLinks, soundBtn);
-    screen.appendChild(bottomLinks);
-    this.root.appendChild(screen);
+  private now(): string {
+    return busTime(this.started ? (performance.now() - this.started) / 1000 : 0);
   }
 
-  private startBusRide(lockView: HTMLElement, body: HTMLElement): void {
+  private start(): void {
     if (this.started) return;
-    this.started = true;
-    this.audio.unlock();
-    this.audio.startBusAmbience();
-    if (this.soundLinkEl) {
-      this.soundLinkEl.textContent = this.audio.isMuted() ? "Sound: off" : "Sound: on";
-    }
-    this.phoneEl?.classList.remove("is-lockscreen");
-    this.phoneEl?.classList.add("is-active");
-    lockView.remove();
+    this.started = performance.now();
+    const { audio } = this.options;
+    audio.unlock();
+    audio.playTap();
+    audio.startBusAmbience();
+    this.options.onStart();
+    this.screen.classList.add("is-riding");
+    this.tilt();
 
-    const feed = document.createElement("div");
-    feed.className = "phone-feed";
-    this.feedEl = feed;
+    this.body.innerHTML = `<div class="chat-head"><i class="face">A</i><span><b>Amma</b><small>online</small></span></div>`;
+    this.feed = document.createElement("div");
+    this.feed.className = "chat-feed";
+    this.replies = document.createElement("div");
+    this.replies.className = "chat-replies";
+    this.sheet = document.createElement("div");
+    this.sheet.className = "sheet-slot";
+    this.body.append(this.feed, this.replies, this.sheet);
 
-    const replySlot = document.createElement("div");
-    replySlot.className = "phone-replies";
-    this.replySlotEl = replySlot;
-
-    const promptSlot = document.createElement("div");
-    promptSlot.className = "phone-prompt-slot";
-    this.promptSlotEl = promptSlot;
-
-    body.append(feed, replySlot, promptSlot);
-
-    this.addMessage("Amma", this.scenario.ammaMessage, "incoming");
-    this.showReplyChips(["Ok, how many?", "On my way"]);
-
-    this.schedule(() => {
-      this.addMessage("SMS", `Recharge of ₹${this.scenario.rechargeAmount} successful.`, "sms");
-    }, 2400);
-
-    this.schedule(() => {
-      this.addMessage("Bank", this.scenario.bankMessage, "bank");
-    }, 5200);
-
-    this.schedule(() => {
-      this.addMessage("Kiran", this.scenario.friendMessage, "incoming");
-    }, 9500);
-
-    this.schedule(() => this.showNextPrompt(), 3600);
-    this.schedule(() => this.triggerSnatch(), this.snatchDelayMs);
+    this.bubble(this.scenario.ammaMessage, "in");
+    this.offer(["Ok, how many?", "On my way"]);
+    this.after(2500, () => this.banner("sim", "Recharge", `Recharge of ₹${this.scenario.rechargeAmount} successful.`));
+    this.after(3900, () => this.prompt());
+    this.after(6400, () => this.banner("bank", "Bank", this.scenario.bankMessage));
+    this.after(10500, () => this.banner("chat", "Kiran", this.scenario.friendMessage));
+    this.after(13000, () => {
+      this.bubble("How far are you?", "in");
+      this.offer(["Almost there", "10 min"]);
+    });
+    this.after(18000 + (Math.abs(this.options.seed) % 6000), () => this.snatch());
+    this.timers.push(window.setInterval(() => (this.clock.textContent = this.now()), 1000));
   }
 
-  private addMessage(
-    sender: string,
-    text: string,
-    kind: "incoming" | "outgoing" | "sms" | "bank",
-  ): void {
-    if (!this.feedEl) return;
-    const msg = document.createElement("div");
-    msg.className = `msg msg-${kind}`;
-
-    const head = document.createElement("div");
-    head.className = "msg-head";
-    const who = document.createElement("span");
-    who.textContent = sender;
-    const when = document.createElement("span");
-    when.textContent = formatClock(new Date());
-    head.append(who, when);
-
-    const body = document.createElement("div");
-    body.textContent = text;
-
-    msg.append(head, body);
-    this.feedEl.appendChild(msg);
-    this.feedEl.scrollTop = this.feedEl.scrollHeight;
+  private bubble(text: string, side: "in" | "out"): void {
+    if (!this.feed) return;
+    const b = document.createElement("div");
+    b.className = `bubble is-${side}`;
+    const words = document.createElement("span");
+    words.textContent = text;
+    const at = document.createElement("small");
+    at.textContent = this.now().replace(/ [AP]M/, "");
+    b.append(words, at);
+    this.feed.appendChild(b);
+    this.feed.scrollTop = this.feed.scrollHeight;
+    if (side === "in") this.options.audio.playMessage();
   }
 
-  private showReplyChips(chips: string[]): void {
-    if (!this.replySlotEl) return;
-    this.replySlotEl.innerHTML = "";
-    for (const label of chips) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "reply-chip";
-      btn.textContent = label;
-      btn.addEventListener("click", () => {
-        this.addMessage("You", label, "outgoing");
-        if (this.replySlotEl) this.replySlotEl.innerHTML = "";
+  private banner(glyph: IconName, from: string, text: string): void {
+    if (!this.feed) return;
+    const b = document.createElement("div");
+    b.className = "banner";
+    b.append(icon(glyph, 22));
+    const copy = document.createElement("span");
+    const who = document.createElement("b");
+    who.textContent = from;
+    const what = document.createElement("small");
+    what.textContent = text;
+    copy.append(who, what);
+    b.append(copy);
+    this.feed.appendChild(b);
+    this.feed.scrollTop = this.feed.scrollHeight;
+    this.options.audio.playMessage();
+  }
+
+  private offer(choices: string[]): void {
+    if (!this.replies) return;
+    this.replies.innerHTML = "";
+    for (const label of choices) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "reply";
+      b.innerHTML = `<span></span>${iconMarkup("send", 18)}`;
+      b.querySelector("span")!.textContent = label;
+      b.addEventListener("click", () => {
+        this.options.audio.playTap();
+        this.bubble(label, "out");
+        if (this.replies) this.replies.innerHTML = "";
       });
-      this.replySlotEl.appendChild(btn);
+      this.replies.appendChild(b);
     }
   }
 
-  private showNextPrompt(): void {
-    if (this.snatched || !this.promptSlotEl) return;
-    while (this.promptIndex < PROMPTS.length && this.setup[PROMPTS[this.promptIndex].key]) {
-      this.promptIndex += 1;
-    }
-    if (this.promptIndex >= PROMPTS.length) return;
+  private prompt(): void {
+    if (!this.sheet) return;
+    while (this.nextPrompt < PROMPTS.length && this.setup[PROMPTS[this.nextPrompt].key]) this.nextPrompt += 1;
+    if (this.nextPrompt >= PROMPTS.length) return;
+    const def = PROMPTS[this.nextPrompt];
+    this.nextPrompt += 1;
 
-    const def = PROMPTS[this.promptIndex];
-    this.promptIndex += 1;
-
-    this.promptSlotEl.innerHTML = "";
+    this.sheet.innerHTML = "";
     const box = document.createElement("div");
-    box.className = "phone-prompt";
+    box.className = "sheet";
+    box.innerHTML = `<div class="sheet-head">${iconMarkup(def.glyph, 30)}<b></b></div><p></p>`;
+    box.querySelector("b")!.textContent = def.title;
+    box.querySelector("p")!.textContent = def.body;
 
-    const title = document.createElement("div");
-    title.className = "prompt-title";
-    title.textContent = def.title;
+    const later = document.createElement("button");
+    later.type = "button";
+    later.className = "sheet-later";
+    later.textContent = "Remind me later";
+    const setup = document.createElement("button");
+    setup.type = "button";
+    setup.className = "sheet-setup";
+    setup.innerHTML = `<span>Set up</span><i></i>`;
 
-    const body = document.createElement("div");
-    body.className = "prompt-body";
-    body.textContent = def.body;
-
-    const laterBtn = document.createElement("button");
-    laterBtn.type = "button";
-    laterBtn.className = "btn-primary btn-later";
-    laterBtn.textContent = "Remind me later";
-
-    const setupBtn = document.createElement("button");
-    setupBtn.type = "button";
-    setupBtn.className = "btn-setup-small";
-    setupBtn.textContent = "Set up";
-
-    laterBtn.addEventListener("click", () => {
-      const pressedAt = formatClock(new Date());
-      this.prompts[def.key] = { setting: def.key, enabled: false, pressedAt };
-      this.setup[def.key] = false;
-      if (this.promptSlotEl) this.promptSlotEl.innerHTML = "";
-      this.schedule(() => this.showNextPrompt(), 1800);
+    later.addEventListener("click", () => {
+      this.options.audio.playTap();
+      this.prompts[def.key] = { setting: def.key, enabled: false, pressedAt: this.now() };
+      this.close();
+      this.after(1700, () => this.prompt());
     });
-
-    setupBtn.addEventListener("click", () => {
-      if (this.activeSetupTimer !== null) return;
-      laterBtn.disabled = true;
-      setupBtn.disabled = true;
-      let remaining = 3;
-      setupBtn.textContent = `Saving… (${remaining}s)`;
-      this.schedule(() => this.addMessage("Amma", "??", "incoming"), 1100);
-
-      this.activeSetupTimer = window.setInterval(() => {
-        remaining -= 1;
-        if (remaining <= 0) {
-          if (this.activeSetupTimer !== null) {
-            window.clearInterval(this.activeSetupTimer);
-            this.activeSetupTimer = null;
-          }
-          const pressedAt = formatClock(new Date());
-          this.prompts[def.key] = { setting: def.key, enabled: true, pressedAt };
-          this.setup[def.key] = true;
-          this.setupDoneCount += 1;
-          if (this.promptSlotEl) this.promptSlotEl.innerHTML = "";
-          // Only one setup fits into the bus ride so even careful players leave gaps.
-          if (this.setupDoneCount >= 1) {
-            for (const p of PROMPTS) {
-              if (!this.prompts[p.key] && !this.setup[p.key]) {
-                this.prompts[p.key] = { setting: p.key, enabled: false, pressedAt };
-              }
-            }
-            this.schedule(() => this.triggerSnatch(), 1800);
-          } else {
-            this.schedule(() => this.showNextPrompt(), 1600);
-          }
-        } else {
-          setupBtn.textContent = `Saving… (${remaining}s)`;
-        }
-      }, 1000);
+    setup.addEventListener("click", () => {
+      if (this.saving !== null) return;
+      later.disabled = true;
+      setup.disabled = true;
+      setup.classList.add("is-saving");
+      setup.querySelector("span")!.textContent = "Setting up…";
+      this.after(1300, () => this.bubble("??", "in"));
+      this.saving = window.setTimeout(() => {
+        this.saving = null;
+        if (this.destroyed || this.snatched) return;
+        this.prompts[def.key] = { setting: def.key, enabled: true, pressedAt: this.now() };
+        this.setup[def.key] = true;
+        setup.querySelector("span")!.textContent = "Done";
+        this.options.audio.playBuildingSecured();
+        this.after(600, () => this.close());
+        // One setting is all a bus ride leaves time for.
+        this.after(2100, () => this.snatch());
+      }, 3000);
     });
-
-    box.append(title, body, laterBtn, setupBtn);
-    this.promptSlotEl.appendChild(box);
+    box.append(later, setup);
+    this.sheet.appendChild(box);
   }
 
-  private triggerSnatch(): void {
+  private close(): void {
+    const box = this.sheet?.firstElementChild;
+    if (!box) return;
+    box.classList.add("is-leaving");
+    window.setTimeout(() => box.remove(), 170);
+  }
+
+  private snatch(): void {
     if (this.snatched || this.destroyed) return;
+    const at = this.now();
     this.snatched = true;
     this.clearTimers();
-
-    const nowClock = formatClock(new Date());
     for (const p of PROMPTS) {
-      if (!this.prompts[p.key] && !this.setup[p.key]) {
-        this.prompts[p.key] = { setting: p.key, enabled: false, pressedAt: nowClock };
-      }
+      if (!this.prompts[p.key] && !this.setup[p.key]) this.prompts[p.key] = { setting: p.key, enabled: false, pressedAt: at };
     }
-
-    this.audio.playSnatch();
-    this.phoneEl?.classList.add("is-snatched");
-    this.screenEl?.classList.add("is-jolted");
-
+    this.options.audio.playSnatch();
+    this.window.brake();
+    this.screen.classList.add("is-snatched");
     window.setTimeout(() => {
       if (this.destroyed) return;
-      this.onComplete({
-        setup: { ...this.setup },
-        prompts: { ...this.prompts },
-        scenario: this.scenario,
-      });
-    }, 620);
+      this.options.onComplete({ setup: { ...this.setup }, prompts: { ...this.prompts }, scenario: this.scenario });
+    }, 1150);
   }
 }

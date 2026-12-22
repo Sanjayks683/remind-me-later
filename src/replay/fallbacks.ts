@@ -138,24 +138,6 @@ export type ReviewInput = {
   movesCompleted: MoveId[];
 };
 
-export const HANDWRITTEN_WIN_REVIEWS: string[] = [
-  "Phone locked itself. SIM died in my hand. Asked his mother for money and she asked where the curry leaves were. Would not steal again.",
-  "Fastest shutdown I have seen this week. Zero OTPs after the lock hit. Kept pressing buttons until the battery quit.",
-  "Thought he would freeze the bank first and leave the phone open. Wrong guess. Locked out with nothing to spend.",
-  "Everything went dark before I could even open the card app. One star, terrible customer experience.",
-  "Got one screen open and the lock snapped right onto my thumb. Should have checked if theft protection was on first.",
-  "Lost signal at the exact wrong second. Mother refused to send a rupee without proof. Respect.",
-];
-
-export const HANDWRITTEN_LOSS_REVIEWS: string[] = [
-  "Unlocked phone, previews on, zero hesitation on Remind Me Later. Easiest bus ride of my life. Five stars.",
-  "Best part was when he asked the shop to send a verification code straight to my hand. Thank you for the fast checkout.",
-  "SIM blocked first meant Remote Lock could never land. Shopped on the saved card while he ran past the tea stall.",
-  "Read the SMS, reset the PIN, even chatted with his mother. Might press Later on my own phone too.",
-  "Four seconds to lock it and he waited twenty. The code shortcut at the counter saved me a whole step.",
-  "Battery barely dropped below half before the account emptied. Always recommend skipping setup on a crowded bus.",
-];
-
 export function pickHandwrittenOpening(seed: number): BusScenario {
   const idx = Math.abs(seed) % HANDWRITTEN_OPENINGS.length;
   return { ...HANDWRITTEN_OPENINGS[idx] };
@@ -165,14 +147,24 @@ export function pickHandwrittenReview(
   input: ReviewInput,
   seed: number,
 ): { stars: number; text: string; source: "handwritten" } {
-  const keptRatio = input.startingMoney > 0 ? input.money / input.startingMoney : 0;
-  const isWin = keptRatio >= 0.75 && input.familyLoss === 0;
-  const pool = isWin ? HANDWRITTEN_WIN_REVIEWS : HANDWRITTEN_LOSS_REVIEWS;
-  const idx = Math.abs(seed) % pool.length;
-  let text = pool[idx];
-  if (isWin && idx === 0 && input.item !== "curry leaves") {
-    text = text.replace("curry leaves", input.item);
-  }
-  const stars = keptRatio >= 0.9 ? 1 : keptRatio >= 0.75 ? 2 : keptRatio >= 0.4 ? 4 : 5;
-  return { stars, text: text.slice(0, 200), source: "handwritten" };
+  const stolen = input.startingMoney - input.money + input.familyLoss;
+  const good = stolen >= 20000;
+  // Every line is tied to something that really happened, so the review never contradicts the receipt.
+  const lines: Array<[boolean, string]> = [
+    [input.phoneLocked && !good, "The phone locked itself in my hand."],
+    [!input.phoneLocked && good, "Left unlocked, as if they were expecting me."],
+    [input.simBlocked && !good, "Then the SIM died."],
+    [input.bankFrozen && !good, "The bank froze before I finished typing."],
+    [input.familyLoss > 0, `His mother sent ₹${input.familyLoss.toLocaleString("en-IN")} and told me to eat properly.`],
+    [input.familyWarned && input.movesCompleted.includes("take_chat"), `Asked his mother for money. She asked where the ${input.item} were.`],
+    [input.codesSentToThief > 0, `The owner even sent me the security code${input.codesSentToThief > 1 ? "s" : ""}. Lovely service.`],
+    [good && input.bankFrozen, "They froze the account eventually, which felt petty."],
+  ];
+  const opening = stolen === 0 ? "Came away with nothing." : good ? `₹${stolen.toLocaleString("en-IN")} in one evening.` : `₹${stolen.toLocaleString("en-IN")} for all that running about.`;
+  const closing = stolen === 0 ? "Would not steal again." : good ? "Would steal again." : "I expected more from this area.";
+  const said = lines.filter(([true_]) => true_).map(([, text]) => text);
+  const first = said.length > 2 ? Math.abs(seed) % (said.length - 1) : 0;
+  const text = [opening, ...said.slice(first, first + 2), closing].join(" ");
+  const stars = stolen < 8001 ? 1 : stolen < 20000 ? 2 : stolen < 36000 ? 4 : 5;
+  return { stars, text: text.slice(0, 220), source: "handwritten" };
 }

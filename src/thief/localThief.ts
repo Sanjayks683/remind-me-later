@@ -26,6 +26,8 @@ function scoreMove(move: MoveId, payload: DecisionRequestPayload): number {
       return payload.familyWarned ? 0.6 : 3.2;
     case "move_sim":
       return payload.phoneLocked && payload.sim === "working" ? 18.0 : 1.0;
+    case "guess_pin":
+      return payload.sim === "working" ? 9.0 : 16.0;
     case "go_dark":
       return payload.lastPaymentFailed || payload.battery < 9 ? 4.0 : 0.9;
     case "come_online":
@@ -73,7 +75,7 @@ function normalizeWeights<T extends string>(
   return probs;
 }
 
-function weightedSample<T extends string>(
+export function weightedSample<T extends string>(
   items: T[],
   probs: Partial<Record<T, number>>,
   rng: () => number,

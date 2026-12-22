@@ -1,4 +1,4 @@
-import { buildDecisionPayload } from "../rules/engine";
+import { buildDecisionPayload, createRun } from "../rules/engine";
 import { chooseLocalThiefMove } from "./localThief";
 import type {
   ActionablePlaceId,
@@ -42,6 +42,13 @@ export class ThiefClient {
     this.telemetry = createTelemetry();
     this.pendingPromise = null;
     this.pendingKey = null;
+  }
+
+  /** Wakes the server early, because the first call after a quiet spell is the slow one. */
+  public warm(): void {
+    const run = createRun({ seed: 1, mode: "seven_nights" });
+    const nothing: Setup = { theftProtection: false, simPin: false, paperCodes: false };
+    void this.fetchDecision(run, nothing, []);
   }
 
   private stateKey(run: Run): string {

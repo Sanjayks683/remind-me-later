@@ -1,4 +1,5 @@
 import {
+  MAX_REMOTE_LOCKS,
   isGoDarkEnabled,
   isMoveSimEnabled,
   type MoveId,
@@ -16,7 +17,8 @@ export const MOVE_BASE_SECONDS: Record<MoveId, number> = {
   shop_card: 6,
   go_dark: 2,
   come_online: 2,
-  move_sim: 8,
+  move_sim: 3,
+  guess_pin: 17,
 };
 
 export const FAMILY_ASK_AMOUNT = 6000;
@@ -28,6 +30,13 @@ export function codesReadable(run: Run, setup: Setup): boolean {
   if (run.sim === "blocked") return false;
   if (!run.online) return false;
   return !run.phoneLocked || !setup.theftProtection || run.sim === "moved";
+}
+
+/** A lock only buys time: he keeps trying the PIN while opening the phone would still get him something. */
+function worthUnlocking(run: Run): boolean {
+  if (!run.bankFrozen && run.money > 0) return true;
+  if (run.email === "yours") return true;
+  return run.sim !== "blocked" && run.online && run.chat === "yours" && !run.familyWarned;
 }
 
 export function getLegalMoves(run: Run, setup: Setup): MoveId[] {
@@ -42,7 +51,7 @@ export function getLegalMoves(run: Run, setup: Setup): MoveId[] {
     moves.push("take_email");
   }
 
-  if (run.chat === "yours" && readable) {
+  if (run.chat === "yours" && readable && !run.familyWarned) {
     moves.push("take_chat");
   }
 
@@ -84,12 +93,17 @@ export function getLegalMoves(run: Run, setup: Setup): MoveId[] {
     moves.push("move_sim");
   }
 
+  if (run.phoneLocked && worthUnlocking(run)) {
+    moves.push("guess_pin");
+  }
+
   return moves;
 }
 
 export function getMoveDuration(move: MoveId, run: Run): number {
-  const base = MOVE_BASE_SECONDS[move];
-  const emailFactor = run.email === "his" && move !== "go_dark" && move !== "come_online" ? 0.8 : 1.0;
+  // With your SIM in his own phone he gets your reset codes, so the PIN falls much faster.
+  const base = move === "guess_pin" && run.sim === "moved" ? 4 : MOVE_BASE_SECONDS[move];
+  const emailFactor = run.email === "his" && move !== "go_dark" && move !== "come_online" && move !== "guess_pin" ? 0.8 : 1.0;
   const speed = run.thiefSpeed > 0 ? run.thiefSpeed : 1.0;
   return (base * emailFactor) / speed;
 }
@@ -153,7 +167,7 @@ export function applyMove(run: Run, setup: Setup, move: MoveId): void {
           time: run.time,
           kind: "thief_move_done",
           move,
-          detail: "He reset your UPI PIN.",
+          detail: "He reset your payment PIN. Your money can move now.",
         });
       }
       break;
@@ -231,6 +245,7 @@ export function applyMove(run: Run, setup: Setup, move: MoveId): void {
         run.lockWaiting = false;
         if (setup.theftProtection && run.sim === "working") {
           run.phoneLocked = true;
+          run.locksUsed += 1;
           run.log.push({
             time: run.time,
             kind: "thief_move_done",
@@ -245,6 +260,15 @@ export function applyMove(run: Run, setup: Setup, move: MoveId): void {
         kind: "thief_move_done",
         move,
         detail: "He brought the phone back online.",
+      });
+      break;
+    case "guess_pin":
+      run.phoneLocked = false;
+      run.log.push({
+        time: run.time,
+        kind: "thief_move_done",
+        move,
+        detail: run.locksUsed < MAX_REMOTE_LOCKS ? "He guessed your PIN. The phone is open again." : "He guessed your PIN, and you've used both locks.",
       });
       break;
     case "move_sim":

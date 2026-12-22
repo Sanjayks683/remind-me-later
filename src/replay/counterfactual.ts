@@ -23,6 +23,7 @@ export function runBatchSimulation(
   setup: Setup,
   route: ActionablePlaceId[],
   trials: number,
+  night = 1,
 ): { avgMoney: number; emailSafeRate: number; familySafeRate: number } {
   const places = getPlacesForMode(mode, baseSeed);
   const effectiveRoute: ActionablePlaceId[] =
@@ -34,7 +35,7 @@ export function runBatchSimulation(
 
   for (let i = 0; i < trials; i += 1) {
     const seed = baseSeed + i * 31;
-    const run = createRun({ seed, mode });
+    const run = createRun({ seed, mode, night });
     let currentPlace: ActionablePlaceId | "bus_stop" = "bus_stop";
     let idx = 0;
     let travel = distanceBetweenPlaces(currentPlace, effectiveRoute[0], places) / PLAYER_SPEED_TILES + 0.6;
@@ -72,7 +73,7 @@ export function runBatchSimulation(
       }
     }
 
-    totalMoney += run.money;
+    totalMoney += run.money - run.familyLoss;
     if (run.email !== "his") emailSafeCount += 1;
     if (run.familyLoss === 0) familySafeCount += 1;
   }
@@ -96,29 +97,26 @@ export function measureLaterCostsSync(
   setup: Setup,
   route: ActionablePlaceId[],
   trials = 300,
+  night = 1,
 ): SettingCostResult[] {
   const skipped: SettingKey[] = (["theftProtection", "simPin", "paperCodes"] as SettingKey[]).filter(
     (key) => !setup[key],
   );
   if (skipped.length === 0) return [];
 
-  const baseline = runBatchSimulation(seed, mode, setup, route, trials);
+  const baseline = runBatchSimulation(seed, mode, setup, route, trials, night);
+  // A setting only helps at one counter, so replay the run as if the player had stopped there.
+  const counter: Record<SettingKey, ActionablePlaceId | null> = { theftProtection: "tea_stall", simPin: null, paperCodes: "cyber_cafe" };
   return skipped.map((setting) => {
     const withFix: Setup = { ...setup, [setting]: true };
-    const improved = runBatchSimulation(seed, mode, withFix, route, trials);
+    const stop = counter[setting];
+    const path = stop && !route.includes(stop) ? (stop === "tea_stall" ? [stop, ...route] : [...route, stop]) : route;
+    const improved = runBatchSimulation(seed, mode, withFix, path, trials, night);
     const moneyDelta = Math.max(0, Math.round((improved.avgMoney - baseline.avgMoney) / 500) * 500);
     const emailSavedRateDelta = Math.max(0, improved.emailSafeRate - baseline.emailSafeRate);
 
-    let costDisplay = "0";
-    if (moneyDelta > 0) {
-      costDisplay = `₹${moneyDelta.toLocaleString("en-IN")}`;
-    } else if (setting === "paperCodes" && emailSavedRateDelta > 0.05) {
-      costDisplay = "your email";
-    } else if (setting === "simPin") {
-      costDisplay = "SIM lock";
-    } else if (setting === "paperCodes") {
-      costDisplay = "your email";
-    }
+    const costDisplay =
+      moneyDelta > 0 ? `₹${moneyDelta.toLocaleString("en-IN")}` : setting === "paperCodes" && emailSavedRateDelta > 0.05 ? "your email" : "₹0";
 
     return {
       setting,
@@ -136,9 +134,10 @@ export async function measureLaterCosts(
   setup: Setup,
   route: ActionablePlaceId[],
   trials = 300,
+  night = 1,
 ): Promise<SettingCostResult[]> {
   if (typeof Worker === "undefined") {
-    return measureLaterCostsSync(seed, mode, setup, route, trials);
+    return measureLaterCostsSync(seed, mode, setup, route, trials, night);
   }
 
   return new Promise((resolve) => {
@@ -151,7 +150,7 @@ export async function measureLaterCosts(
         if (!settled) {
           settled = true;
           worker.terminate();
-          resolve(measureLaterCostsSync(seed, mode, setup, route, 180));
+          resolve(measureLaterCostsSync(seed, mode, setup, route, 180, night));
         }
       }, 4000);
 
@@ -167,11 +166,11 @@ export async function measureLaterCosts(
         settled = true;
         window.clearTimeout(timeout);
         worker.terminate();
-        resolve(measureLaterCostsSync(seed, mode, setup, route, 180));
+        resolve(measureLaterCostsSync(seed, mode, setup, route, 180, night));
       };
-      worker.postMessage({ seed, mode, setup, route, trials });
+      worker.postMessage({ seed, mode, setup, route, trials, night });
     } catch {
-      resolve(measureLaterCostsSync(seed, mode, setup, route, trials));
+      resolve(measureLaterCostsSync(seed, mode, setup, route, trials, night));
     }
   });
 }

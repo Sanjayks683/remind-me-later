@@ -1,5 +1,5 @@
 import { GoogleGenAI } from "@google/genai";
-import { chooseLocalThiefMove } from "../src/thief/localThief";
+import { chooseLocalThiefMove, weightedSample } from "../src/thief/localThief";
 import {
   ACTIONABLE_PLACES,
   ALL_MOVES,
@@ -104,6 +104,15 @@ export function validateDecisionPayload(body: unknown): DecisionRequestPayload |
     }
   }
 
+  const stopsTonight: ActionablePlaceId[] = [];
+  if (raw.stopsTonight !== undefined) {
+    if (!Array.isArray(raw.stopsTonight) || raw.stopsTonight.length > ACTIONABLE_PLACES.length) return null;
+    for (const place of raw.stopsTonight) {
+      if (typeof place !== "string" || !VALID_PLACES.has(place)) return null;
+      stopsTonight.push(place as ActionablePlaceId);
+    }
+  }
+
   return {
     mode: raw.mode as DecisionRequestPayload["mode"],
     night: Math.max(1, Math.min(7, raw.night)),
@@ -125,6 +134,7 @@ export function validateDecisionPayload(body: unknown): DecisionRequestPayload |
     legalMoves,
     unvisitedPlaces,
     pastRoutes,
+    stopsTonight,
   };
 }
 
@@ -146,10 +156,15 @@ export function buildDecisionInput(payload: DecisionRequestPayload): string {
   ];
   if (payload.pastRoutes.length > 0) {
     parts.push(
-      `Owner's previous first stops: ${payload.pastRoutes
-        .map((r) => r.slice(0, 4).join(" -> "))
+      `Owner's routes on previous nights, in order: ${payload.pastRoutes
+        .map((r) => r.slice(0, 5).join(" -> "))
         .join(" | ")}`,
     );
+  }
+  if (payload.stopsTonight && payload.stopsTonight.length > 0) {
+    parts.push(`Owner's stops so far tonight, in order: ${payload.stopsTonight.join(" -> ")}`);
+  } else {
+    parts.push("Owner hasn't stopped anywhere yet tonight");
   }
   return parts.join("\n");
 }
@@ -185,7 +200,7 @@ export function buildDecisionQuestions(payload: DecisionRequestPayload): Record<
     questions.owner_next = {
       type: "choice",
       instructions:
-        "Where will the owner run next to stop you, based on what they haven't visited yet and past routes?",
+        "Where will the owner run next? People repeat their routes from previous nights, and otherwise head for whatever you are about to take.",
       criteria,
     };
   }
@@ -277,13 +292,14 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
     if (questions.next_move) {
       const answer = result.answers?.next_move;
       if (answer?.type === "choice" && payload.legalMoves.includes(answer.choice as MoveId)) {
-        nextMove = answer.choice as MoveId;
         confidence = answer.confidence;
         const probs: Partial<Record<MoveId, number>> = {};
         for (const m of payload.legalMoves) {
           probs[m] = answer.probabilities[m] ?? 0;
         }
         moveProbabilities = probs;
+        // The player sees these odds, so they have to be real: draw from them instead of always taking the top one.
+        nextMove = weightedSample(payload.legalMoves, probs, Math.random);
       } else {
         throw new Error("Invalid next_move answer from Gemini Decision 2");
       }

@@ -4,6 +4,7 @@ import { pickHandwrittenOpening } from "./replay/fallbacks";
 import {
   loadProgress,
   recordFinishedRun,
+  resetSevenNights,
   saveProgress,
 } from "./replay/storage";
 import { createRun } from "./rules/engine";
@@ -21,6 +22,7 @@ import { BusScene } from "./scenes/busScene";
 import { CityScene } from "./scenes/cityScene";
 import { ReceiptScene } from "./scenes/receiptScene";
 import { GameAudio } from "./sound/audio";
+import { prepareCity } from "./stage/shared";
 import { ThiefClient } from "./thief/client";
 
 type ActiveScene = BusScene | CityScene | ReceiptScene | null;
@@ -41,6 +43,7 @@ let currentSetup: Setup = { ...progress.sevenNightsSetup };
 let currentPrompts: Partial<Record<SettingKey, PromptDecision>> = {};
 let currentScenario: BusScenario = pickHandwrittenOpening(Date.now());
 let currentSeed = Date.now();
+let launchTicket = 0;
 
 function disposeScene(): void {
   if (currentScene) {
@@ -58,6 +61,7 @@ function toggleMute(): boolean {
 }
 
 function startBusOpening(): void {
+  launchTicket += 1;
   disposeScene();
   thiefClient.resetTelemetry();
   currentSeed = Math.floor(Date.now() % 1000000);
@@ -65,13 +69,14 @@ function startBusOpening(): void {
   currentPrompts = {};
   currentScenario = pickHandwrittenOpening(currentSeed);
 
-  const bus = new BusScene(
-    sceneContainer,
-    currentScenario,
+  const bus = new BusScene(sceneContainer, {
+    scenario: currentScenario,
     audio,
-    currentSetup,
-    currentSeed,
-    (outcome) => {
+    setup: currentSetup,
+    seed: currentSeed,
+    night: progress.sevenNightsNight,
+    onStart: () => thiefClient.warm(),
+    onComplete: (outcome) => {
       currentSetup = outcome.setup;
       currentPrompts = outcome.prompts;
       currentScenario = outcome.scenario;
@@ -79,9 +84,16 @@ function startBusOpening(): void {
       saveProgress(progress);
       launchCityRun("seven_nights", progress.sevenNightsNight, currentSetup, currentScenario);
     },
-    (mode) => startMode(mode),
-    toggleMute,
-  );
+    onSelectMode: (mode) => startMode(mode),
+    onStartOver: () => {
+      const muted = progress.muted;
+      progress = resetSevenNights();
+      progress.muted = muted;
+      saveProgress(progress);
+      startBusOpening();
+    },
+    onToggleMute: toggleMute,
+  });
   currentScene = bus;
 
   void thiefClient.fetchOpening(currentSeed).then((fresh) => {
@@ -89,7 +101,29 @@ function startBusOpening(): void {
   });
 }
 
-function launchCityRun(
+/** Waits for the city's shaders behind a title card, so the page never freezes on a click. */
+function launchCityRun(...args: Parameters<typeof enterCity>): void {
+  launchTicket += 1;
+  const ticket = launchTicket;
+  const names: Record<ModeId, string> = { seven_nights: `Night ${args[1]}`, he_remembers: "He Remembers", rush_hour: "Rush Hour" };
+  const card = document.createElement("div");
+  card.className = "opening-card";
+  card.innerHTML = "<strong></strong><span>It's raining. Tie your laces.</span>";
+  card.querySelector("strong")!.textContent = names[args[0]];
+  const show = () => document.body.appendChild(card);
+  // Rush Hour rebuilds the whole city, so it always gets the card; the story city is usually ready.
+  const soon = args[0] === "rush_hour" ? window.setTimeout(show, 0) : window.setTimeout(show, 60);
+  const painted = () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+  void prepareCity()
+    .then(() => (args[0] === "rush_hour" ? painted() : undefined))
+    .then(() => {
+      window.clearTimeout(soon);
+      if (ticket === launchTicket) enterCity(...args);
+      void painted().then(() => card.remove());
+    });
+}
+
+function enterCity(
   mode: ModeId,
   night: number,
   setup: Setup,
@@ -187,8 +221,11 @@ function showReceipt(
   );
   currentScene = receipt;
 
-  void measureLaterCosts(run.seed, run.mode, setup, run.routeTaken, 300).then((costs) => {
-    if (currentScene === receipt) receipt.setCosts(costs);
+  void measureLaterCosts(run.seed, run.mode, setup, run.routeTaken, 300, run.night).then((costs) => {
+    // No setting can have cost more than was actually lost tonight.
+    const lost = run.startingMoney - run.money + run.familyLoss;
+    const capped = costs.map((c) => (c.moneyDelta > lost ? { ...c, moneyDelta: lost, costDisplay: `₹${lost.toLocaleString("en-IN")}` } : c));
+    if (currentScene === receipt) receipt.setCosts(capped);
   });
 
   const movesCompleted: MoveId[] = run.log
@@ -248,3 +285,5 @@ function startMode(mode: ModeId): void {
 }
 
 startBusOpening();
+// Give the start screen a moment to appear, then get the city ready behind it.
+window.setTimeout(() => void prepareCity(), 900);

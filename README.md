@@ -1,95 +1,76 @@
 # Remind Me Later
 
-A 2D browser game about pressing "Remind me later" on phone security prompts before a night bus snatch. You run across a top-down city to cut an AI thief off from your email, family, and bank before your stolen phone's battery runs out.
+A browser game about the security prompt you keep postponing. Your phone gets snatched on a night bus, and you race an AI thief across a rainy Indian city to save your money, your email and your mother's trust before the phone's battery dies.
 
-## How to run it
+Made for LARPATHON, 22 December 2026. The brief was to turn a real daily problem into a playable game. Mine is pressing "Remind me later" every time my phone asks me to protect it.
 
-Requires Node.js 20 or newer.
+## Play
 
-```bash
-git clone https://github.com/Sanjayks683/remind-me-later.git
-cd remind-me-later
-npm install
-npm test
-npm run dev
-```
+- Move with `WASD` or the arrow keys, or click where you want to go. On a phone, drag anywhere.
+- Hold `Shift` to sprint.
+- Hold `E` at a shop to do what the prompt says. You can also hold the prompt itself with the mouse.
+- `Escape` pauses.
 
-Open the local URL printed by Vite. The game runs with no API key and no paid billing by falling back to a local weighted thief and handwritten opening and review text. To enable live free-tier Gemini responses, copy `.env.example` to `.env` and set a Free Tier `GEMINI_API_KEY` from Google AI Studio:
+The yellow markers are your to-do list. The panel in the corner shows what the thief is considering, what it would cost you, and where to go to stop it.
 
-```bash
-cp .env.example .env
-```
+There are three ways to play. Seven Nights is the story: whatever setting you turn on after a loss stays on, and he gets faster every night. In He Remembers he studies your last five routes. Rush Hour shuffles the shops and gives everyone the same city for the day.
 
-On Vercel, set `GEMINI_API_KEY` in the project environment variables. Optional: set `GEMINI_WRITER_MODEL` to override the default writer model (`gemini-3.5-flash-lite`).
+## Run it locally
 
-## What it does and the twist
+You need Node.js 20 or newer.
 
-Every day your phone asks you to turn on theft protection, set a SIM PIN, or save backup codes. On the opening bus ride you chat with Amma while those prompts interrupt you, and pressing "Remind me later" feels effortless. There is only time to finish one setup before the phone is snatched unlocked out of your hand.
+    git clone https://github.com/Sanjayks683/remind-me-later.git
+    cd remind-me-later
+    npm install
+    npm run dev
 
-The twist is that the opening silently records the exact minute you pressed "Later". In the city, blocking the SIM before locking the phone stops Remote Lock from landing because Remote Lock requires a working SIM. At the SIM shop, bank, and internet café, holding `Q` takes a one-second "Send a code to my number" shortcut that sends the code straight to the thief's stolen phone and speeds up his current move by four seconds.
+It plays without any keys, using a local thief. For the live AI, copy `.env.example` to `.env` and add a Gemini API key from Google AI Studio. When hosting, set `GEMINI_API_KEY` on the server.
 
-At the end of every run, a white thermal receipt prints over the dimmed city with each skipped setting, its timestamp, and a measured cost computed by replaying your run 300 times in a background Web Worker with and without that setting enabled.
+    npm test
+    npm run build
 
-## Controls
+## What the AI does
 
-- Move: `WASD`, arrow keys, click, or drag anywhere on the left half of a phone screen (drag further to sprint).
-- Sprint: `Shift` (drains a stamina ring around the player).
-- Use building: hold `E` or `Space` (or the bottom-right `Use` button on touch screens).
-- Quick code shortcut: hold `Q` (or the `Code` button on touch screens) at the SIM shop, bank, or internet café.
-- Pause: `Escape`, switching tabs, or the top-left `Pause` button.
+The thief is played by Gemini Decision 2. Each time he needs a move, the server sends what a real thief could see and asks two questions: which of the legal moves he should make, and where you will run next. The model returns a probability for every option.
 
-The top 48px status strip shows battery, balance, and four plain words (`Lock`, `SIM`, `Email`, `Family`) that underline in green when secured or strike through in red when taken.
+Those probabilities are part of the game. The cables over the street glow in proportion to them, the corner panel lists the top three, and his actual move is drawn from the same odds, so what you read is what you're up against. An eye opens over the shop he expects you to visit. Go there and he speeds up. Go somewhere else and he loses two seconds.
 
-## Modes and scoring
+From the second night he also gets your earlier routes. If you always start at the bank, he waits for you at the bank.
 
-- **Seven Nights** starts on the bus on Night 1 and skips straight to the snatch on Nights 2 through 7. Any setting you turn on stays on for later nights, while thief speed escalates across `[1.0, 1.0, 1.15, 1.3, 1.5, 1.75, 2.0]`. Mechanics unlock progressively: cables on Night 1, the prediction eye on Night 2, going dark on Night 3, and moving the SIM on Nights 4 through 7.
-- **He Remembers** switches all three settings on and plays endless nights where the thief sees your last five routes and speeds up with your survival streak.
-- **Rush Hour** uses the current date as a seed so every player gets the same shuffled city layout, heavier traffic, and one random street event (a power cut, a brief SIM shop lunch closure, or a roadblock on the main avenue).
+He isn't told where you are at that moment, or that a lock is waiting for him to come back online. He finds out when it lands.
 
-A run ends when the thief runs out of legal moves ("Locked out") or when the phone battery drops from 24% to 0%. Keeping at least ₹36,000 of the ₹48,000 starting balance with zero family loss counts as surviving a night in `He Remembers`.
+A second model, Gemini 3.5 Flash-Lite, writes the messages on the bus and the thief's review of your phone afterwards. The review is built from a list of things that really happened in the run.
 
-## How it works
+Rules are ordinary code. The model picks from a fixed list, so it can't cheat. If the service is slow or down, a local thief returns the same kind of answer and the game carries on. "Behind the scenes", in the pause menu and on the receipt, says which one was playing.
 
-```text
-src/rules/     Pure deterministic state, moves, places, and seeded RNG
-src/thief/     Prefetch client with 3.8s timeout and local weighted fallback
-src/city/      48x32 tile map, dynamic camera, movement, traffic, and alley dog
-src/draw/      Canvas 2D painted signs, shutters, cables, eye, and scarf trail
-src/scenes/    Start lock screen, bus ride, city, pause, and dimmed receipt
-src/sound/     Procedural Web Audio cues including auto horns and mute toggle
-src/replay/    Web Worker counterfactual cost simulator and localStorage progress
-api/           Vercel functions for Gemini Decision 2 and the writer model
-```
+## Why the order matters
 
-All game rules live in `src/rules/` with no rendering or network code. Same seed and same inputs produce the same receipt. The server functions validate every request against strict allow-lists of known moves and places, apply per-IP rate limiting, and never forward free text.
+The rules follow published advice. Google's Remote Lock needs a working SIM in the phone, so blocking the SIM first, which is most people's instinct, means the phone can never be locked. A lock only buys time, and it can be used twice in a day. Asking for a code at a counter sends it to the phone in his hand.
 
-### AI models (free tier only)
+The receipt at the end shows what each "Later" cost. That figure is measured: the run is replayed 300 times in the background with the setting on and off.
 
-- **Thief decisions (`api/decide.ts`)**: Calls `gemini-decision-2` through `@google/genai` (`v1beta`, `ai.decisions.create`) with two closed-ended `choice` questions: `next_move` (only legal moves) and `owner_next` (only unvisited buildings). The model returns calibrated probabilities for every option. Cables grow thicker (2px to 9px) and glow in proportion to those probabilities for two seconds before the thief commits, and an eye opens over the building he expects you to visit next. Guessing right cuts his remaining move time by 30%; faking him out adds two seconds.
-- **Single-option guard**: When only one legal move or unvisited place exists, the server resolves it deterministically without calling the model, since `choice` questions require at least two options.
-- **Writer (`api/write.ts`)**: Calls `gemini-3.5-flash-lite` (with `gemini-4-hydrogen` backup) via `ai.interactions.create` twice per run in the background: once to draft the bus messages constrained to fixed item and recharge lists, and once at the end to write the thief's one-to-five star review from structured event counts.
-- **No paid billing required**: All models used are on Google's Free Tier with zero paid-only tools (no search grounding, maps, image, video, or audio APIs). If the API key is missing, hits a free-tier limit, or exceeds the 3.8s decision timeout, a local weighted thief and handwritten lines take over automatically. A closed "Behind the scenes" panel under Pause and the receipt reports live versus fallback counts.
+## How it's built
 
-### Checks and verification
+    src/rules/    moves, places, timing. No drawing and no network
+    src/thief/    asks the server, with a local thief as backup
+    src/city/     map, physics, traffic, path-finding
+    src/stage/    the 3D city, lighting, rain, reflections and the bus window
+    src/ui/       in-game interface and icons
+    src/scenes/   bus, city, pause, receipt
+    src/sound/    everything you hear, generated live
+    src/replay/   measures what each setting cost
+    src/draw/     flat version for browsers without WebGL 2
+    api/          the two server functions
 
-Run the test suite and build from a clean clone:
+The city is drawn in real time with three.js. Every texture, model and sound is made in code, so there are no asset files to load. It lowers its own detail if a computer can't keep up.
 
-```bash
-npm run typecheck
-npm test
-npm run build
-```
+## Limits
 
-`test/rules.test.ts` checks that the thief is never offered an illegal move, money stays within `[0, 48000]`, a lock after SIM block fails, a waiting lock lands when returning online, identical seeds produce identical receipts, runs end within 200 seconds, Night 7 is harder than Night 2, per-night mechanics gate properly, and a 500-game bot matrix keeps panic first-timers under 20% wins while protected lock-first beats SIM-first by at least 40 percentage points. `test/api.test.ts` checks schema validation, unknown-move rejection, single-option short-circuiting, rate limiting, and offline fallbacks.
+- Timing and amounts are simplified. Real banks and SIM companies ask for different things.
+- The receipt's replays use the local thief, not 300 calls to Gemini.
+- Remote Lock is an Android feature. iPhones have Stolen Device Protection, and the receipt links to both official guides.
+- The bank, shops and people are invented.
 
-## Known limits
+## Licence
 
-- Timing and money amounts are simplified for a two-minute game loop; real carrier, bank, and app recovery steps vary by provider.
-- Counterfactual receipt costs replay your visited route with the local weighted thief rather than calling Gemini 300 times.
-- Gemini Free Tier quotas can be reached during shared traffic, in which case the local thief takes over automatically.
-- All bank, SIM shop, and contact names are invented. Android and iPhone help links under the receipt point to Google's Remote Lock guide and Apple's Stolen Device Protection guide.
-- In `He Remembers` and `Rush Hour`, progress and past routes are stored only in browser `localStorage`.
-
-## License and credits
-
-Released under the [MIT License](LICENSE). Fonts loaded from Google Fonts: Yatra One, Mukta, and IBM Plex Mono.
+MIT. Uses three.js and the Google Fonts Yatra One, Mukta and IBM Plex Mono.

@@ -1,6 +1,6 @@
 export type ModeId = "seven_nights" | "he_remembers" | "rush_hour";
 
-export const SEVEN_NIGHT_SPEEDS = [1.0, 1.0, 1.15, 1.3, 1.5, 1.75, 2.0] as const;
+export const SEVEN_NIGHT_SPEEDS = [1.0, 1.15, 1.35, 1.55, 1.8, 2.05, 2.35] as const;
 
 export function getNightSpeed(night: number): number {
   const idx = Math.max(0, Math.min(SEVEN_NIGHT_SPEEDS.length - 1, Math.floor(night) - 1));
@@ -47,7 +47,8 @@ export type MoveId =
   | "shop_card"
   | "go_dark"
   | "come_online"
-  | "move_sim";
+  | "move_sim"
+  | "guess_pin";
 
 export type SettingKey = "theftProtection" | "simPin" | "paperCodes";
 
@@ -137,6 +138,7 @@ export type Run = {
   online: boolean;
   phoneLocked: boolean;
   lockWaiting: boolean;
+  locksUsed: number;
   sim: "working" | "moved" | "blocked";
   email: "yours" | "his" | "safe";
   chat: "yours" | "his";
@@ -199,6 +201,7 @@ export type DecisionRequestPayload = {
   legalMoves: MoveId[];
   unvisitedPlaces: ActionablePlaceId[];
   pastRoutes: ActionablePlaceId[][];
+  stopsTonight?: ActionablePlaceId[];
 };
 
 export const STARTING_BALANCE = 48000;
@@ -208,6 +211,8 @@ export const MAX_RUN_SECONDS = 200;
 export const TELEGRAPH_SECONDS = 2.0;
 export const HELPLINE_WINDOW_SECONDS = 20;
 export const CODE_TRAP_SPEEDUP_SECONDS = 4;
+/** Google lets an owner lock a phone remotely twice in 24 hours. */
+export const MAX_REMOTE_LOCKS = 2;
 export const STARTING_MONEY_WIN_THRESHOLD = 36000;
 
 export const ALL_MOVES: MoveId[] = [
@@ -221,6 +226,7 @@ export const ALL_MOVES: MoveId[] = [
   "go_dark",
   "come_online",
   "move_sim",
+  "guess_pin",
 ];
 
 export const ACTIONABLE_PLACES: ActionablePlaceId[] = [
@@ -244,6 +250,7 @@ export const MOVE_LABELS: Record<MoveId, string> = {
   go_dark: "Go dark",
   come_online: "Back online",
   move_sim: "Move SIM",
+  guess_pin: "Guess PIN",
 };
 
 export const MOVE_DESCRIPTIONS: Record<MoveId, string> = {
@@ -257,6 +264,7 @@ export const MOVE_DESCRIPTIONS: Record<MoveId, string> = {
   go_dark: "Cuts data so remote lock waits, but gets no codes.",
   come_online: "Reconnects the phone to receive SMS codes again.",
   move_sim: "Moves your SIM to another phone to keep reading codes.",
+  guess_pin: "Slow, but opens the locked phone again so everything else is possible.",
 };
 
 export const PLACE_DESCRIPTIONS: Record<ActionablePlaceId, string> = {

@@ -1,280 +1,229 @@
-import {
-  computeTileSize,
-  createCamera,
-  getCameraOffset,
-  stepCamera,
-  type Camera,
-} from "../city/camera";
-import { buildCityMap, findNearbyPlace, getPlaceCenter, type CityMap } from "../city/map";
+import { computeTileSize, createCamera, getCameraOffset, stepCamera, type Camera } from "../city/camera";
+import { buildCityMap, findNearbyPlace, type CityMap } from "../city/map";
 import { createPlayer, stepPlayer, type PlayerState } from "../city/movement";
-import {
-  createAlleyDog,
-  createVehicles,
-  stepTrafficAndDog,
-  type AlleyDog,
-  type Vehicle,
-} from "../city/traffic";
-import { getThiefHub, type FlyingPacket } from "../draw/cablesRenderer";
+import { findPath } from "../city/pathing";
+import { createProps, resolveWalls, stepProps, type PropBody } from "../city/physics";
+import { createAlleyDog, createVehicles, getSignal, stepTrafficAndDog, type AlleyDog, type Vehicle } from "../city/traffic";
 import { isPlaceLost, renderCityScene } from "../draw/cityRenderer";
-import {
-  beginTelegraph,
-  isHelplineReady,
-  performPlaceAction,
-  stepRun,
-  triggerCodeTrap,
-} from "../rules/engine";
+import { beginTelegraph, isHelplineReady, performPlaceAction, stepRun, triggerCodeTrap } from "../rules/engine";
 import { getPlaceById, type PlaceDef } from "../rules/places";
-import type { ActionablePlaceId, PlaceId, Run, Setup } from "../rules/types";
+import { MAX_REMOTE_LOCKS, type ActionablePlaceId, type MoveId, type PlaceId, type Run, type Setup } from "../rules/types";
 import type { GameAudio } from "../sound/audio";
+import { getStage } from "../stage/shared";
+import type { Packet, Stage } from "../stage/stage";
+import { moveTargets } from "../stage/cables";
 import type { ThiefClient } from "../thief/client";
+import { Hud, type PromptView, type ScreenPoint } from "../ui/hud";
+import { icon } from "../ui/icons";
 import { createPauseOverlay } from "./pauseOverlay";
 
 export type CitySceneCallbacks = {
-  onRunEnded: (run: Run, backdropCanvas: HTMLCanvasElement) => void;
+  onRunEnded: (run: Run, backdrop: HTMLCanvasElement) => void;
   onRestartNight: () => void;
   onBackToBus: () => void;
   onToggleMute: () => boolean;
 };
 
+const LOUD_MOVES: MoveId[] = ["send_money", "shop_card", "ask_family", "take_email", "take_chat", "move_sim", "reset_upi"];
+const END_BEAT_SECONDS = 1.9;
+
 export class CityScene {
-  private root: HTMLElement;
   private shell: HTMLElement;
   private canvas: HTMLCanvasElement;
-  private ctx: CanvasRenderingContext2D;
+  private stage: Stage | null;
+  private flat: { ctx: CanvasRenderingContext2D; camera: Camera } | null = null;
+  private hud: Hud;
   private map: CityMap;
   private player: PlayerState;
-  private camera: Camera;
   private vehicles: Vehicle[];
-  private dog: AlleyDog;
-  private run: Run;
-  private setup: Setup;
-  private pastRoutes: ActionablePlaceId[][];
-  private thiefClient: ThiefClient;
-  private audio: GameAudio;
-  private callbacks: CitySceneCallbacks;
+  private props: PropBody[];
+  private dog: AlleyDog = createAlleyDog();
   private reducedMotion: boolean;
 
   private keys = new Set<string>();
-  private dragState: {
-    id: number;
-    originX: number;
-    originY: number;
-    dx: number;
-    dy: number;
-    sprint: boolean;
-  } | null = null;
-  private dragRingEl: HTMLElement;
-  private dragKnobEl: HTMLElement;
-  private useBtnEl: HTMLButtonElement;
-  private quickBtnEl: HTMLButtonElement;
-  private rafId: number | null = null;
-  private lastTs = 0;
+  private drag: { id: number; x: number; y: number; dx: number; dy: number; sprint: boolean } | null = null;
+  private dragRing: HTMLElement;
+  private dragKnob: HTMLElement;
+  private useButton: HTMLButtonElement;
+  private quickButton: HTMLButtonElement;
+  private pauseEl: HTMLElement | null = null;
+
+  private raf: number | null = null;
+  private last = 0;
+  private clock = 0;
   private destroyed = false;
   private paused = false;
-  private pauseEl: HTMLElement | null = null;
-  private waitingForDecision = false;
-  private introHoldRemaining = 1.6;
-  private nightCardRemaining = 0.9;
-  private holdingUse = false;
-  private holdingQuick = false;
-  private holdElapsed = 0;
+  private waiting = false;
+  private introLength: number;
+  private intro: number;
+  private ending: number | null = null;
+  private holding: "use" | "quick" | null = null;
   private holdPlace: ActionablePlaceId | null = null;
-  private activeBanner = "";
-  private bannerTimer = 0;
-  private packets: FlyingPacket[] = [];
+  private held = 0;
+  private packets: Packet[] = [];
   private lostAt: Partial<Record<PlaceId, number>> = {};
-  private eyeOpenProgress = 0;
-  private lastEyePlace: ActionablePlaceId | null = null;
-  private scarfTrail: Array<{ x: number; y: number }> = [];
-  private teaHintUsed = false;
-  private activeSimCounter: number | null = null;
-
-  private batteryEl: HTMLElement;
-  private moneyEl: HTMLElement;
-  private statusWords: Record<"lock" | "sim" | "email" | "family", HTMLElement>;
-  private bottomCueEl: HTMLElement;
-  private nightCardEl: HTMLElement;
+  private lineTimer = 7;
+  private lastStep = 0;
+  private walked = 0;
+  private trapKnown = false;
+  private counterFocus: number | null = null;
 
   constructor(
-    container: HTMLElement,
-    run: Run,
-    setup: Setup,
-    pastRoutes: ActionablePlaceId[][],
-    thiefClient: ThiefClient,
-    audio: GameAudio,
-    callbacks: CitySceneCallbacks,
+    private root: HTMLElement,
+    private run: Run,
+    private setup: Setup,
+    private pastRoutes: ActionablePlaceId[][],
+    private thief: ThiefClient,
+    private audio: GameAudio,
+    private callbacks: CitySceneCallbacks,
   ) {
-    this.root = container;
-    this.run = run;
-    this.setup = setup;
-    this.pastRoutes = pastRoutes;
-    this.thiefClient = thiefClient;
-    this.audio = audio;
-    this.callbacks = callbacks;
     this.reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-
+    const rush = run.mode === "rush_hour";
     this.map = buildCityMap(run.mode, run.seed, run.rushEvent);
-    const startPlace = this.map.places.find((p) => p.id === "bus_stop") ?? this.map.places[0];
-    this.player = createPlayer(startPlace.doorX + 0.5, startPlace.doorY + 0.5);
-    this.scarfTrail = Array.from({ length: 6 }, () => ({ x: this.player.x, y: this.player.y }));
-    const initialTile = computeTileSize(window.innerWidth);
-    this.camera = createCamera(this.player.x, this.player.y, initialTile);
-    this.vehicles = createVehicles(this.map, run.seed, run.mode === "rush_hour");
-    this.dog = createAlleyDog();
-    this.introHoldRemaining = run.mode === "seven_nights" && run.night === 1 ? 1.8 : 0.7;
+    const start = this.map.places.find((p) => p.id === "bus_stop") ?? this.map.places[0];
+    this.player = createPlayer(start.doorX + 0.5, start.doorY + 0.5);
+    this.vehicles = createVehicles(this.map, run.seed, rush);
+    this.props = createProps(this.map, rush ? run.seed : 1);
+    this.introLength = run.mode === "seven_nights" && run.night === 1 ? 2.6 : 1.3;
+    this.intro = this.introLength;
 
     this.root.innerHTML = "";
     this.shell = document.createElement("div");
     this.shell.className = "city-shell";
+    this.root.appendChild(this.shell);
 
-    this.canvas = document.createElement("canvas");
-    this.canvas.className = "city-canvas";
-    const ctx = this.canvas.getContext("2d");
-    if (!ctx) throw new Error("Canvas 2D context unavailable");
-    this.ctx = ctx;
+    this.stage = getStage();
+    if (this.stage) {
+      this.stage.load(rush ? `rush-${run.seed}` : "story", this.map, rush ? run.seed : 1, this.vehicles, this.props);
+      this.stage.begin(this.player);
+      this.canvas = this.stage.canvas;
+    } else {
+      // Browsers without WebGL 2 still get the whole game, drawn flat.
+      this.canvas = document.createElement("canvas");
+      this.canvas.className = "city-canvas";
+      const ctx = this.canvas.getContext("2d");
+      if (!ctx) throw new Error("This browser can't draw the city");
+      this.flat = { ctx, camera: createCamera(this.player.x, this.player.y, computeTileSize(window.innerWidth)) };
+    }
     this.shell.appendChild(this.canvas);
 
-    // 48px status strip in --building (#0B1B2A) (DESIGN.md §4).
-    const strip = document.createElement("header");
-    strip.className = "city-strip";
-
-    const stripLeft = document.createElement("div");
-    stripLeft.className = "strip-left";
-
-    const pauseBtn = document.createElement("button");
-    pauseBtn.type = "button";
-    pauseBtn.className = "strip-pause-btn";
-    pauseBtn.setAttribute("aria-label", "Pause");
-    pauseBtn.textContent = "Pause";
-    pauseBtn.addEventListener("click", () => this.togglePause());
-
-    this.batteryEl = document.createElement("span");
-    this.batteryEl.className = "strip-num";
-
-    this.moneyEl = document.createElement("span");
-    this.moneyEl.className = "strip-num";
-
-    stripLeft.append(pauseBtn, this.batteryEl, this.moneyEl);
-
-    const words = document.createElement("div");
-    words.className = "strip-words";
-    const mkWord = (text: string) => {
-      const el = document.createElement("span");
-      el.className = "strip-word";
-      el.textContent = text;
-      words.appendChild(el);
-      return el;
-    };
-    this.statusWords = {
-      lock: mkWord("Lock"),
-      sim: mkWord("SIM"),
-      email: mkWord("Email"),
-      family: mkWord("Family"),
-    };
-
-    strip.append(stripLeft, words);
-    this.shell.appendChild(strip);
-
-    // 900ms painted night number overlay (DESIGN.md §7).
-    this.nightCardEl = document.createElement("div");
-    this.nightCardEl.className = "night-card";
-    this.nightCardEl.textContent =
-      run.mode === "seven_nights"
-        ? `Night ${run.night}`
-        : run.mode === "he_remembers"
-          ? "He Remembers"
-          : "Rush Hour";
-    this.shell.appendChild(this.nightCardEl);
-
-    // Single bottom speech line (no floating panels over the city).
-    this.bottomCueEl = document.createElement("div");
-    this.bottomCueEl.className = "bottom-cue";
-    this.bottomCueEl.textContent =
-      run.rushEvent !== "none"
-        ? this.rushEventText(run.rushEvent)
-        : "He has your phone. It's unlocked.";
-    this.shell.appendChild(this.bottomCueEl);
-
-    // Left-half touch drag ring (visible only while dragging).
-    this.dragRingEl = document.createElement("div");
-    this.dragRingEl.className = "touch-drag-ring hidden";
-    this.dragKnobEl = document.createElement("div");
-    this.dragKnobEl.className = "touch-drag-knob";
-    this.dragRingEl.appendChild(this.dragKnobEl);
-    this.shell.appendChild(this.dragRingEl);
-
-    // Bottom-right touch action buttons (72px Use + 56px Quick code).
-    const touchActions = document.createElement("div");
-    touchActions.className = "touch-actions";
-
-    this.quickBtnEl = document.createElement("button");
-    this.quickBtnEl.type = "button";
-    this.quickBtnEl.className = "touch-quick-btn hidden";
-    this.quickBtnEl.textContent = "Code";
-    this.bindHoldButton(
-      this.quickBtnEl,
-      () => {
-        this.holdingQuick = true;
-        this.holdElapsed = 0;
-      },
-      () => {
-        this.holdingQuick = false;
-        this.holdElapsed = 0;
-      },
-    );
-
-    this.useBtnEl = document.createElement("button");
-    this.useBtnEl.type = "button";
-    this.useBtnEl.className = "touch-use-btn";
-    this.useBtnEl.textContent = "Use";
-    this.bindHoldButton(
-      this.useBtnEl,
-      () => {
-        const place = findNearbyPlace(this.map, this.player.x, this.player.y);
-        if (place && place.id !== "bus_stop") {
-          this.holdingUse = true;
-          this.holdPlace = place.id as ActionablePlaceId;
-          this.holdElapsed = 0;
+    const title = run.mode === "seven_nights" ? `Night ${run.night}` : run.mode === "he_remembers" ? "He Remembers" : "Rush Hour";
+    const goal =
+      run.mode === "he_remembers"
+        ? this.habit()
+        : run.mode === "rush_hour"
+          ? "Every shop has moved. Same city for everyone today."
+          : run.night === 1
+            ? "Cut him off before your phone's battery dies."
+            : run.night === 2
+              ? "He watched last night. The eye shows where he expects you."
+              : run.night === 3
+                ? "He can go offline now. A lock will wait for him."
+                : run.night === 4
+                  ? "Lock the phone and he may move your SIM."
+                  : "He's getting faster.";
+    const ids = this.map.places.filter((p) => p.id !== "bus_stop").map((p) => p.id as ActionablePlaceId);
+    this.hud = new Hud(run, title, goal, ids, {
+      onPause: () => this.togglePause(),
+      onHold: (kind, down) => {
+        if (down) this.startHold(kind);
+        else {
+          this.stopHold("use");
+          this.stopHold("quick");
         }
       },
-      () => {
-        this.holdingUse = false;
-        this.holdElapsed = 0;
-      },
-    );
+    });
+    this.shell.appendChild(this.hud.root);
 
-    touchActions.append(this.quickBtnEl, this.useBtnEl);
-    this.shell.appendChild(touchActions);
+    this.dragRing = document.createElement("div");
+    this.dragRing.className = "drag-ring is-hidden";
+    this.dragKnob = document.createElement("div");
+    this.dragKnob.className = "drag-knob";
+    this.dragRing.appendChild(this.dragKnob);
+    this.shell.appendChild(this.dragRing);
 
-    this.root.appendChild(this.shell);
-    this.resizeCanvas();
-    this.bindEvents();
-    this.updateStrip();
+    const actions = document.createElement("div");
+    actions.className = "touch-actions";
+    this.quickButton = this.touchButton("message", "Code", "touch-quick", "quick");
+    this.useButton = this.touchButton("run", "Hold", "touch-use", "use");
+    actions.append(this.quickButton, this.useButton);
+    this.shell.appendChild(actions);
 
-    this.thiefClient.prefetchDecision(this.run, this.setup, this.pastRoutes);
-    this.lastTs = performance.now();
-    this.rafId = window.requestAnimationFrame((ts) => this.loop(ts));
+    this.hud.say(run.rushEvent !== "none" ? this.eventLine(run.rushEvent) : this.openingLine(), "normal");
+    this.resize();
+    this.bind();
+    this.audio.startCity();
+    this.thief.prefetchDecision(this.run, this.setup, this.pastRoutes);
+    this.last = performance.now();
+    this.raf = window.requestAnimationFrame(this.loop);
   }
 
-  private bindHoldButton(btn: HTMLButtonElement, onStart: () => void, onEnd: () => void): void {
-    btn.addEventListener("pointerdown", (e) => {
+  /** Tells the player what he has actually learned about them, from their own saved routes. */
+  private habit(): string {
+    const firsts = this.pastRoutes.map((r) => r[0]).filter(Boolean);
+    const counts = new Map<ActionablePlaceId, number>();
+    for (const f of firsts) counts.set(f, (counts.get(f) ?? 0) + 1);
+    const [place, times] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0] ?? [];
+    if (!place || !times || times < 2) return "He studies every route you take. Don't be predictable.";
+    const names: Record<ActionablePlaceId, string> = {
+      tea_stall: "the tea stall",
+      sim_shop: "the SIM shop",
+      bank: "the bank",
+      cyber_cafe: "the internet café",
+      home: "home",
+      veg_cart: "the vegetable cart",
+      helpline: "the 1930 booth",
+    };
+    return `You've started at ${names[place]} ${times} of your last ${firsts.length} nights. He's noticed.`;
+  }
+
+  private touchButton(name: "run" | "message", label: string, className: string, kind: "use" | "quick"): HTMLButtonElement {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = className;
+    button.append(icon(name, 24));
+    const text = document.createElement("span");
+    text.textContent = label;
+    button.append(text);
+    button.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      onStart();
+      this.startHold(kind);
     });
-    btn.addEventListener("pointerup", onEnd);
-    btn.addEventListener("pointercancel", onEnd);
-    btn.addEventListener("pointerleave", onEnd);
+    for (const type of ["pointerup", "pointercancel", "pointerleave"] as const) button.addEventListener(type, () => this.stopHold(kind));
+    button.addEventListener("contextmenu", (e) => e.preventDefault());
+    return button;
   }
 
-  private rushEventText(ev: Run["rushEvent"]): string {
-    if (ev === "power_cut") return "Power cut in the east block.";
-    if (ev === "sim_lunch") return "SIM shop closes briefly for lunch.";
-    if (ev === "wedding_block") return "Main road blocked. Take the alley.";
+  private openingLine(): string {
+    if (this.run.mode === "seven_nights" && this.run.night === 1) return "He has your phone. Borrow one at the tea stall and lock it.";
+    return "He has your phone, and it's unlocked.";
+  }
+
+  private eventLine(event: Run["rushEvent"]): string {
+    if (event === "power_cut") return "Power cut on the east side. Mind your step.";
+    if (event === "sim_lunch") return "The SIM shop closes for a short break tonight.";
+    if (event === "wedding_block") return "A wedding has the main road. Use the alleys.";
     return "";
   }
 
-  private handleKeyDown = (e: KeyboardEvent) => {
+  private startHold(kind: "use" | "quick"): void {
+    const near = findNearbyPlace(this.map, this.player.x, this.player.y);
+    if (!near || near.id === "bus_stop" || this.ending !== null) return;
+    if (kind === "quick" && !this.quickAvailable(near)) return;
+    if (kind === "use" && !this.actionFor(near)) return;
+    this.holding = kind;
+    this.holdPlace = near.id as ActionablePlaceId;
+    this.held = 0;
+  }
+
+  private stopHold(kind: "use" | "quick"): void {
+    if (this.holding !== kind) return;
+    this.holding = null;
+    this.held = 0;
+  }
+
+  private onKeyDown = (e: KeyboardEvent) => {
     const key = e.key.toLowerCase();
     if (key === "escape") {
       e.preventDefault();
@@ -282,127 +231,117 @@ export class CityScene {
       return;
     }
     if (this.paused) return;
-    if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(key)) {
-      e.preventDefault();
-    }
+    if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(key)) e.preventDefault();
+    // Holding a key repeats the event; one press must mean one action.
+    if (e.repeat) return;
     this.keys.add(key);
-
-    const nearby = findNearbyPlace(this.map, this.player.x, this.player.y);
-    if ((key === "e" || key === " ") && !this.holdingUse && nearby && nearby.id !== "bus_stop") {
-      this.holdingUse = true;
-      this.holdingQuick = false;
-      this.holdPlace = nearby.id as ActionablePlaceId;
-      this.holdElapsed = 0;
-    } else if (
-      key === "q" &&
-      !this.holdingQuick &&
-      nearby &&
-      nearby.id !== "bus_stop" &&
-      nearby.supportsCodeTrap
-    ) {
-      this.holdingQuick = true;
-      this.holdingUse = false;
-      this.holdPlace = nearby.id as ActionablePlaceId;
-      this.holdElapsed = 0;
-    }
+    if (key === "e" || key === " ") this.startHold("use");
+    else if (key === "q") this.startHold("quick");
   };
 
-  private handleKeyUp = (e: KeyboardEvent) => {
+  private onKeyUp = (e: KeyboardEvent) => {
     const key = e.key.toLowerCase();
     this.keys.delete(key);
-    if (key === "e" || key === " ") {
-      this.holdingUse = false;
-      this.holdElapsed = 0;
-    }
-    if (key === "q") {
-      this.holdingQuick = false;
-      this.holdElapsed = 0;
-    }
+    if (key === "e" || key === " ") this.stopHold("use");
+    if (key === "q") this.stopHold("quick");
   };
 
-  private handlePointerDown = (e: PointerEvent) => {
-    if (this.paused) return;
-    if (e.pointerType === "touch" && e.clientX < window.innerWidth * 0.6) {
-      this.dragState = {
-        id: e.pointerId,
-        originX: e.clientX,
-        originY: e.clientY,
-        dx: 0,
-        dy: 0,
-        sprint: false,
-      };
-      this.dragRingEl.style.left = `${e.clientX}px`;
-      this.dragRingEl.style.top = `${e.clientY}px`;
-      this.dragKnobEl.style.transform = "translate(0px, 0px)";
-      this.dragRingEl.classList.remove("hidden");
+  private onBlur = () => {
+    this.keys.clear();
+    this.holding = null;
+  };
+
+  private onPointerDown = (e: PointerEvent) => {
+    if (this.paused || this.ending !== null) return;
+    if (e.pointerType === "touch") {
+      this.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0, sprint: false };
+      this.dragRing.style.left = `${e.clientX}px`;
+      this.dragRing.style.top = `${e.clientY}px`;
+      this.dragKnob.style.transform = "";
+      this.dragRing.classList.remove("is-hidden");
       return;
     }
-
     const rect = this.canvas.getBoundingClientRect();
-    const { ox, oy } = getCameraOffset(this.camera, rect.width, rect.height);
-    const wx = (e.clientX - rect.left - ox) / this.camera.tileSize;
-    const wy = (e.clientY - rect.top - oy) / this.camera.tileSize;
-    this.player.target = { x: wx, y: wy };
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
+    let at: { x: number; y: number } | null = null;
+    if (this.stage) at = this.stage.pick(px, py);
+    else if (this.flat) {
+      const { ox, oy } = getCameraOffset(this.flat.camera, rect.width, rect.height);
+      at = { x: (px - ox) / this.flat.camera.tileSize, y: (py - oy) / this.flat.camera.tileSize };
+    }
+    if (!at) return;
+    const { x, y } = at;
+    // Clicking anywhere on a shop walks you to its door.
+    const shop = this.map.places.find(
+      (p) => p.id !== "bus_stop" && x > p.tileX - 0.4 && x < p.tileX + p.width + 0.4 && y > p.tileY - 2.2 && y < p.tileY + p.height + 0.5,
+    );
+    const goal = shop ? { x: shop.doorX + 0.5, y: shop.doorY + (shop.id === "veg_cart" ? 0.5 : 0.7) } : at;
+    this.player.path = findPath(this.map, this.player, goal);
   };
 
-  private handlePointerMove = (e: PointerEvent) => {
-    if (!this.dragState || e.pointerId !== this.dragState.id) return;
-    const rx = e.clientX - this.dragState.originX;
-    const ry = e.clientY - this.dragState.originY;
+  private onPointerMove = (e: PointerEvent) => {
+    if (!this.drag || e.pointerId !== this.drag.id) return;
+    const rx = e.clientX - this.drag.x;
+    const ry = e.clientY - this.drag.y;
     const dist = Math.hypot(rx, ry);
-    const maxR = 46;
-    const clamped = Math.min(dist, maxR);
     const angle = Math.atan2(ry, rx);
-    this.dragState.dx = dist > 8 ? Math.cos(angle) : 0;
-    this.dragState.dy = dist > 8 ? Math.sin(angle) : 0;
-    this.dragState.sprint = dist > 40;
-    this.dragKnobEl.style.transform = `translate(${Math.cos(angle) * clamped}px, ${Math.sin(angle) * clamped}px)`;
+    const reach = Math.min(dist, 46);
+    this.drag.dx = dist > 8 ? Math.cos(angle) : 0;
+    this.drag.dy = dist > 8 ? Math.sin(angle) : 0;
+    this.drag.sprint = dist > 58;
+    this.dragKnob.style.transform = `translate(${Math.cos(angle) * reach}px, ${Math.sin(angle) * reach}px)`;
+    this.dragRing.classList.toggle("is-sprint", this.drag.sprint);
   };
 
-  private handlePointerUp = (e: PointerEvent) => {
-    if (!this.dragState || e.pointerId !== this.dragState.id) return;
-    this.dragState = null;
-    this.dragRingEl.classList.add("hidden");
+  private onPointerUp = (e: PointerEvent) => {
+    if (!this.drag || e.pointerId !== this.drag.id) return;
+    this.drag = null;
+    this.dragRing.classList.add("is-hidden");
   };
 
-  private handleVisibility = () => {
-    if (document.hidden && !this.paused && !this.run.ended && !this.destroyed) {
-      this.togglePause();
+  private onHidden = () => {
+    if (document.hidden && !this.paused && !this.run.ended && !this.destroyed) this.togglePause();
+  };
+
+  private resize = () => {
+    const rect = this.shell.getBoundingClientRect();
+    if (this.stage) this.stage.resize(rect.width, rect.height);
+    else if (this.flat) {
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      this.canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+      this.canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+      this.flat.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
   };
 
-  private resizeCanvas = () => {
-    const rect = this.canvas.getBoundingClientRect();
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    this.canvas.width = Math.max(1, Math.floor(rect.width * dpr));
-    this.canvas.height = Math.max(1, Math.floor(rect.height * dpr));
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  };
-
-  private bindEvents(): void {
-    window.addEventListener("keydown", this.handleKeyDown);
-    window.addEventListener("keyup", this.handleKeyUp);
-    window.addEventListener("resize", this.resizeCanvas);
-    document.addEventListener("visibilitychange", this.handleVisibility);
-    this.canvas.addEventListener("pointerdown", this.handlePointerDown);
-    window.addEventListener("pointermove", this.handlePointerMove);
-    window.addEventListener("pointerup", this.handlePointerUp);
-    window.addEventListener("pointercancel", this.handlePointerUp);
+  private bind(): void {
+    window.addEventListener("keydown", this.onKeyDown);
+    window.addEventListener("keyup", this.onKeyUp);
+    window.addEventListener("blur", this.onBlur);
+    window.addEventListener("resize", this.resize);
+    document.addEventListener("visibilitychange", this.onHidden);
+    this.canvas.addEventListener("pointerdown", this.onPointerDown);
+    window.addEventListener("pointermove", this.onPointerMove);
+    window.addEventListener("pointerup", this.onPointerUp);
+    window.addEventListener("pointercancel", this.onPointerUp);
   }
 
   public destroy(): void {
     this.destroyed = true;
-    if (this.rafId !== null) window.cancelAnimationFrame(this.rafId);
-    window.removeEventListener("keydown", this.handleKeyDown);
-    window.removeEventListener("keyup", this.handleKeyUp);
-    window.removeEventListener("resize", this.resizeCanvas);
-    document.removeEventListener("visibilitychange", this.handleVisibility);
-    this.canvas.removeEventListener("pointerdown", this.handlePointerDown);
-    window.removeEventListener("pointermove", this.handlePointerMove);
-    window.removeEventListener("pointerup", this.handlePointerUp);
-    window.removeEventListener("pointercancel", this.handlePointerUp);
+    if (this.raf !== null) window.cancelAnimationFrame(this.raf);
+    window.removeEventListener("keydown", this.onKeyDown);
+    window.removeEventListener("keyup", this.onKeyUp);
+    window.removeEventListener("blur", this.onBlur);
+    window.removeEventListener("resize", this.resize);
+    document.removeEventListener("visibilitychange", this.onHidden);
+    this.canvas.removeEventListener("pointerdown", this.onPointerDown);
+    window.removeEventListener("pointermove", this.onPointerMove);
+    window.removeEventListener("pointerup", this.onPointerUp);
+    window.removeEventListener("pointercancel", this.onPointerUp);
     this.audio.stopCableHum();
-    if (this.pauseEl) this.pauseEl.remove();
+    this.audio.stopCity();
+    this.pauseEl?.remove();
   }
 
   private togglePause(): void {
@@ -410,376 +349,351 @@ export class CityScene {
     this.paused = !this.paused;
     if (this.paused) {
       this.audio.stopCableHum();
-      this.keys.clear();
-      this.holdingUse = false;
-      this.holdingQuick = false;
-      this.pauseEl = createPauseOverlay(this.audio.isMuted(), this.thiefClient.telemetry, {
+      this.audio.duck(true);
+      this.onBlur();
+      this.pauseEl = createPauseOverlay(this.audio.isMuted(), this.thief.telemetry, {
         onResume: () => this.togglePause(),
         onRestartNight: () => this.callbacks.onRestartNight(),
         onToggleMute: () => this.callbacks.onToggleMute(),
         onBackToBus: () => this.callbacks.onBackToBus(),
       });
       this.shell.appendChild(this.pauseEl);
+      this.pauseEl.querySelector("button")?.focus();
     } else {
-      if (this.pauseEl) {
-        this.pauseEl.remove();
-        this.pauseEl = null;
-      }
-      this.lastTs = performance.now();
+      this.pauseEl?.remove();
+      this.pauseEl = null;
+      this.audio.duck(false);
+      this.last = performance.now();
     }
   }
 
-  private showCue(text: string, tone: "normal" | "bad" | "good" = "normal", seconds = 4.2): void {
-    this.activeBanner = text;
-    this.bannerTimer = seconds;
-    this.bottomCueEl.textContent = text;
-    this.bottomCueEl.className = `bottom-cue tone-${tone}`;
+  private say(text: string, tone: "normal" | "bad" | "good", seconds: number): void {
+    this.hud.say(text, tone);
+    this.lineTimer = seconds;
   }
 
-  private launchCodePacket(placeId: ActionablePlaceId): void {
-    const center = getPlaceCenter(this.map, placeId);
-    const hub = getThiefHub(this.map, this.camera.tileSize);
-    this.packets.push({
-      fromX: center.x * this.camera.tileSize,
-      fromY: center.y * this.camera.tileSize,
-      toX: hub.x,
-      toY: hub.y,
-      elapsed: 0,
-      duration: 0.7,
-    });
+  private quickAvailable(place: PlaceDef): boolean {
+    if (!place.supportsCodeTrap) return false;
+    if (place.id === "sim_shop") return this.run.sim !== "blocked";
+    if (place.id === "bank") return !this.run.bankFrozen;
+    return this.run.email !== "safe" && this.worthVisiting("cyber_cafe");
   }
 
-  private finishPlace(placeId: ActionablePlaceId): void {
-    if (placeId === "tea_stall") this.teaHintUsed = true;
-    const queueIndex = placeId === "sim_shop" ? this.activeSimCounter ?? this.run.simRechargeIndex : undefined;
-    const result = performPlaceAction(this.run, this.setup, placeId, { queueIndex });
-    this.holdingUse = false;
-    this.holdElapsed = 0;
-
-    if (result.ok) {
-      this.audio.playBuildingSecured();
-      this.showCue(result.callback ?? result.message, "good", 4.5);
-    } else {
-      this.audio.playBuildingLost();
-      this.showCue(result.callback ?? result.message, "bad", 5.2);
-    }
-
-    this.updateStrip();
-    if (this.run.ended) {
-      this.callbacks.onRunEnded(this.run, this.canvas);
+  /** Whether going there could still help. Jobs that can't be done any more leave the map. */
+  private worthVisiting(id: ActionablePlaceId): boolean {
+    const run = this.run;
+    const been = run.visitedPlaces.includes(id);
+    switch (id) {
+      case "tea_stall":
+        return run.phoneLocked || (!(been && !this.setup.theftProtection) && run.sim !== "blocked" && run.locksUsed < MAX_REMOTE_LOCKS);
+      case "cyber_cafe":
+        return run.email === "safe" || !(been && !this.setup.paperCodes);
+      case "veg_cart":
+        return run.chat === "his" && !run.hasItem && !run.familyWarned;
+      case "helpline":
+        return isHelplineReady(run);
+      default:
+        return true;
     }
   }
 
-  private finishQuickCode(placeId: ActionablePlaceId): void {
-    this.holdingQuick = false;
-    this.holdElapsed = 0;
-    triggerCodeTrap(this.run, placeId);
-    this.launchCodePacket(placeId);
-    this.audio.playFarMessageTone();
-    this.camera.shake = this.reducedMotion ? 0 : 6;
-    this.showCue("Code sent to your number. He has your number.", "bad", 4.5);
-    this.updateStrip();
-  }
-
-  private getActionLabel(place: PlaceDef): string {
+  private actionFor(place: PlaceDef): string | null {
+    const run = this.run;
+    if ((place.id === "tea_stall" || place.id === "cyber_cafe") && !this.worthVisiting(place.id)) return null;
     switch (place.id) {
       case "tea_stall":
-        return this.run.phoneLocked ? "Locked" : "Lock phone (3s)";
+        return run.phoneLocked || run.lockWaiting ? null : "Lock your phone";
       case "sim_shop": {
-        if (this.run.sim === "blocked") return "SIM blocked";
-        if (this.run.time < this.run.simWrongCooldownUntil) return "Shutter down";
-        const idx = this.activeSimCounter ?? 1;
-        return `Queue ₹${this.run.simCounters[idx]} (5s)`;
+        if (run.sim === "blocked" || run.time < run.simWrongCooldownUntil) return null;
+        return `Queue at ₹${run.simCounters[this.counterFocus ?? 1]}`;
       }
       case "bank":
-        return this.run.bankFrozen ? "Account frozen" : "Freeze account (6s)";
+        return run.bankFrozen ? null : "Freeze the account";
       case "cyber_cafe":
-        return this.run.email === "safe" ? "Email safe" : "Backup codes (5s)";
+        return run.email === "safe" ? null : "Use backup codes";
       case "veg_cart":
-        return this.run.hasItem ? `Got ${this.run.item}` : `Take ${this.run.item} (1s)`;
+        return run.hasItem ? null : `Take the ${run.item}`;
       case "home":
-        return this.run.familyWarned ? "Amma warned" : "Warn Amma (3s)";
+        return run.familyWarned ? null : "Warn Amma";
       case "helpline":
-        return isHelplineReady(this.run) ? "Report to 1930 (3s)" : "No transfer in last 20s";
+        return isHelplineReady(run) ? "Report the last payment" : null;
       default:
-        return "";
+        return null;
     }
   }
 
-  private computeActiveSimCounter(place: PlaceDef | null): number | null {
-    if (!place || place.id !== "sim_shop") return null;
-    const rel = (this.player.x - place.tileX) / place.width;
-    if (rel < 0.36) return 0;
-    if (rel > 0.64) return 2;
-    return 1;
+  private idleTitle(place: PlaceDef): string {
+    const run = this.run;
+    switch (place.id) {
+      case "tea_stall":
+        if (run.phoneLocked) return "Your phone is locked";
+        if (run.lockWaiting) return "The lock is waiting for him";
+        return run.sim === "blocked" ? "Can't lock it with the SIM blocked" : "Your phone can't be locked. Try the SIM shop.";
+      case "sim_shop":
+        return run.sim === "blocked" ? "Your SIM is blocked" : "Shutter's down. Wait a moment.";
+      case "bank":
+        return "The account is frozen";
+      case "cyber_cafe":
+        return run.email === "safe" ? "Your email is safe" : "No backup codes. Try the bank.";
+      case "veg_cart":
+        return `You have the ${run.item}`;
+      case "home":
+        return "Amma knows it's not you";
+      default:
+        return "No payment to report yet";
+    }
   }
 
-  private updateStrip(): void {
-    this.batteryEl.textContent = `Battery ${Math.max(0, Math.round(this.run.battery))}%`;
-    this.batteryEl.classList.toggle("is-low", this.run.battery < 6);
-    this.moneyEl.textContent = `₹${this.run.money.toLocaleString("en-IN")}`;
-
-    const setWord = (el: HTMLElement, state: "open" | "safe" | "lost") => {
-      el.className = `strip-word is-${state}`;
+  private view(place: PlaceDef | null): PromptView {
+    if (!place || this.ending !== null || this.player.stumbleRemaining > 0) return null;
+    const action = this.actionFor(place);
+    const shop = place.id === "home" ? "Home" : place.name;
+    return {
+      title: action ? shop : this.idleTitle(place),
+      hint: place.id === "sim_shop" ? "Is that your last recharge? If so" : undefined,
+      action,
+      seconds: place.holdSeconds,
+      progress: this.holding === "use" && this.holdPlace === place.id ? this.held / place.holdSeconds : 0,
+      quick: this.quickAvailable(place)
+        ? { progress: this.holding === "quick" && this.holdPlace === place.id ? this.held : 0, known: this.trapKnown }
+        : null,
     };
-    setWord(this.statusWords.lock, this.run.phoneLocked ? "safe" : "open");
-    setWord(
-      this.statusWords.sim,
-      this.run.sim === "blocked" ? "safe" : this.run.sim === "moved" ? "lost" : "open",
-    );
-    setWord(
-      this.statusWords.email,
-      this.run.email === "safe" ? "safe" : this.run.email === "his" ? "lost" : "open",
-    );
-    setWord(
-      this.statusWords.family,
-      this.run.familyWarned ? "safe" : this.run.chat === "his" ? "lost" : "open",
-    );
   }
 
-  private readMoveInput() {
-    let dx = this.dragState?.dx ?? 0;
-    let dy = this.dragState?.dy ?? 0;
+  private finishUse(id: ActionablePlaceId): void {
+    const queueIndex = id === "sim_shop" ? (this.counterFocus ?? this.run.simRechargeIndex) : undefined;
+    const result = performPlaceAction(this.run, this.setup, id, { queueIndex });
+    this.holding = null;
+    this.held = 0;
+    if (result.ok) this.audio.playBuildingSecured();
+    else {
+      this.audio.playRefused();
+      this.stage?.shake(0.35);
+    }
+    this.say(result.callback ?? result.message, result.ok ? "good" : "bad", result.ok ? 4.2 : 5.4);
+    if (this.run.ended) this.beginEnding();
+  }
+
+  private finishQuick(id: ActionablePlaceId): void {
+    this.holding = null;
+    this.held = 0;
+    triggerCodeTrap(this.run, id);
+    this.trapKnown = true;
+    this.packets.push({ from: id, age: 0, life: 1.1 });
+    this.audio.playFarMessageTone();
+    this.stage?.shake(0.4);
+    this.say("Code sent to your number. He has your number.", "bad", 4.8);
+  }
+
+  private beginEnding(): void {
+    if (this.ending !== null) return;
+    this.ending = END_BEAT_SECONDS;
+    this.audio.stopCableHum();
+    this.holding = null;
+    this.player.path.length = 0;
+    const won = this.run.endReason === "locked_out";
+    this.say(won ? "Locked out. He's left with a torch and a calculator." : "His battery died. So did your evening.", won ? "good" : "bad", 9);
+    this.audio.playEnding(won);
+  }
+
+  private async decide(): Promise<void> {
+    if (this.waiting || this.run.ended || this.destroyed) return;
+    this.waiting = true;
+    const decision = await this.thief.getDecision(this.run, this.setup, this.pastRoutes);
+    this.waiting = false;
+    if (this.run.ended || this.destroyed) return;
+    beginTelegraph(this.run, this.setup, decision);
+    if (this.run.ended) this.beginEnding();
+    else if (this.run.thiefPhase === "telegraph" && !this.paused) this.audio.playCableHum();
+  }
+
+  private stepRules(dt: number): void {
+    const out = stepRun(this.run, this.setup, dt);
+    if (out.needsDecision && !this.run.ended) void this.decide();
+    if (out.brokenMove) {
+      this.audio.playBuildingSecured();
+      this.say("You cut him off halfway.", "good", 3);
+    }
+    if (out.completedMove) {
+      const done = [...this.run.log].reverse().find((e) => e.kind === "thief_move_done");
+      if (LOUD_MOVES.includes(out.completedMove) && !this.run.lastPaymentFailed) {
+        this.audio.playBuildingLost();
+        this.stage?.shake(0.75);
+        this.stage?.flashHurt(0.85);
+        for (const id of moveTargets(out.completedMove)) this.stage?.sparkAt(id, 26);
+      }
+      if (done) this.say(done.detail, this.run.lastPaymentFailed || this.run.phoneLocked ? "good" : "bad", 3.6);
+    }
+    if (out.completedMove || this.run.thiefPhase === "acting") this.thief.prefetchDecision(this.run, this.setup, this.pastRoutes);
+    if (this.run.ended) this.beginEnding();
+  }
+
+  private stepWorld(dt: number): PlaceDef | null {
+    const controllable = this.ending === null && this.intro < this.introLength * 0.55;
+    let dx = this.drag?.dx ?? 0;
+    let dy = this.drag?.dy ?? 0;
     if (this.keys.has("w") || this.keys.has("arrowup")) dy -= 1;
     if (this.keys.has("s") || this.keys.has("arrowdown")) dy += 1;
     if (this.keys.has("a") || this.keys.has("arrowleft")) dx -= 1;
     if (this.keys.has("d") || this.keys.has("arrowright")) dx += 1;
-    const sprint = this.keys.has("shift") || Boolean(this.dragState?.sprint);
-    return { dx, dy, sprint };
-  }
+    const sprint = this.keys.has("shift") || Boolean(this.drag?.sprint);
+    stepPlayer(this.player, this.map, controllable ? { dx, dy, sprint } : { dx: 0, dy: 0, sprint: false }, dt);
 
-  private async requestDecision(): Promise<void> {
-    if (this.waitingForDecision || this.run.ended || this.destroyed) return;
-    this.waitingForDecision = true;
-    const decision = await this.thiefClient.getDecision(this.run, this.setup, this.pastRoutes);
-    this.waitingForDecision = false;
-    if (this.run.ended || this.destroyed) return;
-    beginTelegraph(this.run, this.setup, decision);
-    if (!this.run.ended && this.run.thiefPhase === "telegraph") {
-      this.audio.playCableHum();
+    const hit = stepTrafficAndDog(this.vehicles, this.dog, this.player, this.props, this.map, this.clock, dt);
+    stepProps(this.props, this.map, dt);
+    resolveWalls(this.map, this.dog, 0.18);
+    if (hit.hitVehicle) {
+      this.audio.playImpact(1);
+      this.stage?.shake(1);
+      this.stage?.flashHurt(0.5);
+      this.holding = null;
+      this.say("Knocked down. Get up.", "bad", 1.8);
     }
-  }
+    if (hit.scatter > 0.8) this.audio.playScatter(Math.min(1, hit.scatter / 6));
+    if (hit.honkFrom && Math.hypot(hit.honkFrom.x - this.player.x, hit.honkFrom.y - this.player.y) < 9) this.audio.playAutoHorn(this.clock);
 
-  private trackLostSigns(nowSec: number): void {
-    for (const p of this.map.places) {
-      if (p.id === "bus_stop" || p.id === "veg_cart") continue;
-      if (isPlaceLost(this.run, p.id) && this.lostAt[p.id] === undefined) {
-        this.lostAt[p.id] = nowSec;
-      }
+    const speed = Math.hypot(this.player.vx, this.player.vy);
+    this.walked += speed * dt;
+    if (this.walked > 2.5) this.hud.hideHelp();
+    const step = Math.floor(this.player.walkCycle / Math.PI);
+    if (step !== this.lastStep) {
+      this.lastStep = step;
+      if (speed > 0.6 && this.player.stumbleRemaining <= 0) this.audio.playStep(this.player.sprinting ? 1 : 0.6);
     }
+
+    const near = findNearbyPlace(this.map, this.player.x, this.player.y);
+    if (near?.id === "sim_shop") {
+      const rel = (this.player.x - near.tileX) / near.width;
+      const focus = rel < 0.34 ? 0 : rel > 0.66 ? 2 : 1;
+      if (focus !== this.counterFocus && this.holding === "use") this.held = 0;
+      this.counterFocus = focus;
+    } else this.counterFocus = null;
+
+    if (this.holding && near && near.id === this.holdPlace && this.player.stumbleRemaining <= 0) {
+      this.held += dt;
+      if (this.holding === "quick" && this.held >= 1) this.finishQuick(near.id as ActionablePlaceId);
+      else if (this.holding === "use" && this.held >= getPlaceById(near.id, this.map.places).holdSeconds) this.finishUse(near.id as ActionablePlaceId);
+    } else if (this.holding) {
+      this.holding = null;
+      this.held = 0;
+    }
+    return near;
   }
 
-  private loop(ts: number): void {
+  private loop = (ts: number): void => {
     if (this.destroyed) return;
-    this.rafId = window.requestAnimationFrame((nextTs) => this.loop(nextTs));
+    this.raf = window.requestAnimationFrame(this.loop);
+    const real = Math.min(0.05, Math.max(0.001, (ts - this.last) / 1000));
+    this.last = ts;
     if (this.paused) return;
+    // The last moment plays slowly so the player sees what decided it.
+    const dt = this.ending !== null && !this.reducedMotion ? real * 0.28 : real;
+    this.clock += dt;
 
-    const dt = Math.min(0.05, Math.max(0.001, (ts - this.lastTs) / 1000));
-    this.lastTs = ts;
-    const nowSec = ts / 1000;
+    if (this.intro > 0) {
+      this.intro = Math.max(0, this.intro - real);
+      if (this.intro < this.introLength * 0.3) this.hud.hideCard();
+      if (this.intro === 0) void this.decide();
+    } else if (this.ending === null) this.stepRules(dt);
 
-    if (this.nightCardRemaining > 0) {
-      this.nightCardRemaining -= dt;
-      if (this.nightCardRemaining <= 0) {
-        this.nightCardEl.classList.add("is-hidden");
+    const near = this.stepWorld(dt);
+    for (const p of this.packets) p.age += dt;
+    this.packets = this.packets.filter((p) => p.age < p.life);
+
+    if (this.lineTimer > 0 && this.ending === null) {
+      this.lineTimer -= real;
+      if (this.lineTimer <= 0) this.hud.say("", "normal");
+    }
+    for (const p of this.map.places) {
+      if (this.lostAt[p.id] === undefined && isPlaceLost(this.run, p.id)) this.lostAt[p.id] = this.clock;
+    }
+    const drained = 1 - this.run.battery / 24;
+    this.audio.setTension(this.ending !== null ? 0.1 : Math.min(1, 0.25 + drained * 0.55 + (this.run.thiefPhase === "acting" ? 0.22 : 0)));
+    this.audio.playLowBatteryBeat(this.run.battery, this.clock);
+    this.draw(near, real);
+
+    if (this.ending !== null) {
+      this.ending -= real;
+      if (this.ending <= 0) {
+        const backdrop = this.stage ? this.stage.snapshot() : this.canvas;
+        this.callbacks.onRunEnded(this.run, backdrop);
       }
     }
+  };
 
-    if (this.introHoldRemaining > 0) {
-      this.introHoldRemaining = Math.max(0, this.introHoldRemaining - dt);
-      if (this.introHoldRemaining === 0 && !this.run.ended) {
-        void this.requestDecision();
-      }
+  private draw(near: PlaceDef | null, real: number): void {
+    let project: (id: PlaceId) => ScreenPoint | null;
+    let playerAt: ScreenPoint | null = null;
+    if (this.stage) {
+      const stage = this.stage;
+      stage.render({
+        run: this.run,
+        player: this.player,
+        vehicles: this.vehicles,
+        dog: this.dog,
+        props: this.props,
+        signal: getSignal(this.clock),
+        packets: this.packets,
+        counterFocus: this.counterFocus,
+        holding: this.holding !== null,
+        introPlace: this.intro > this.introLength * 0.15 ? "bank" : null,
+        introProgress: 1 - this.intro / this.introLength,
+        lost: (id) => isPlaceLost(this.run, id),
+        time: this.clock,
+        dt: real,
+      });
+      project = (id) => {
+        const edge = stage.signEdge(id);
+        return edge ? stage.project(edge.x, edge.y, edge.z) : null;
+      };
+      playerAt = stage.project(this.player.x, 0.5, this.player.y);
     } else {
-      const outcome = stepRun(this.run, this.setup, dt);
-      if (outcome.needsDecision && !this.run.ended) {
-        void this.requestDecision();
-      }
-      if (outcome.completedMove) {
-        if (
-          outcome.completedMove === "send_money" ||
-          outcome.completedMove === "shop_card" ||
-          outcome.completedMove === "ask_family" ||
-          outcome.completedMove === "take_email" ||
-          outcome.completedMove === "take_chat" ||
-          outcome.completedMove === "move_sim"
-        ) {
-          this.audio.playBuildingLost();
-          this.camera.shake = this.reducedMotion ? 0 : 8;
-        }
-        const last = this.run.log[this.run.log.length - 1];
-        if (last) this.showCue(last.detail, "bad", 3.4);
-        this.thiefClient.prefetchDecision(this.run, this.setup, this.pastRoutes);
-      } else if (this.run.thiefPhase === "acting") {
-        this.thiefClient.prefetchDecision(this.run, this.setup, this.pastRoutes);
-      }
-
-      if (outcome.endedNow || this.run.ended) {
-        this.audio.stopCableHum();
-        this.trackLostSigns(nowSec);
-        const rect = this.canvas.getBoundingClientRect();
-        const { ox, oy } = getCameraOffset(this.camera, rect.width, rect.height);
-        renderCityScene(
-          this.ctx,
-          rect.width,
-          rect.height,
-          ox,
-          oy,
-          this.map,
-          this.player,
-          this.vehicles,
-          this.dog,
-          this.run,
-          null,
-          0,
-          nowSec,
-          this.packets,
-          null,
-          {
-            tileSize: this.camera.tileSize,
-            lostAt: this.lostAt,
-            eyeOpenProgress: 0,
-            activeSimCounter: null,
-            showFirstTeaHint: false,
-            scarfTrail: this.scarfTrail,
-            reducedMotion: this.reducedMotion,
-            actionLabel: null,
-            showQuickCodeHint: false,
-          },
-        );
-        this.callbacks.onRunEnded(this.run, this.canvas);
-        return;
-      }
-    }
-
-    this.trackLostSigns(nowSec);
-
-    // Animate prediction eye opening over 200ms.
-    if (this.run.ownerPrediction !== this.lastEyePlace) {
-      this.lastEyePlace = this.run.ownerPrediction;
-      this.eyeOpenProgress = 0;
-    }
-    if (this.run.ownerPrediction && this.run.thiefPhase !== "idle") {
-      this.eyeOpenProgress = Math.min(1, this.eyeOpenProgress + dt * 5);
-    } else {
-      this.eyeOpenProgress = Math.max(0, this.eyeOpenProgress - dt * 5);
-    }
-
-    const input = this.readMoveInput();
-    stepPlayer(this.player, this.map, input, dt);
-
-    // Trail scarf points behind player.
-    if (this.scarfTrail.length > 0) {
-      this.scarfTrail[0].x = this.player.x;
-      this.scarfTrail[0].y = this.player.y;
-      for (let i = 1; i < this.scarfTrail.length; i += 1) {
-        const prev = this.scarfTrail[i - 1];
-        const curr = this.scarfTrail[i];
-        const follow = 1 - Math.exp(-16 * dt);
-        curr.x += (prev.x - curr.x) * follow;
-        curr.y += (prev.y - curr.y) * follow;
-      }
-    }
-
-    // Play soft auto horn when an auto approaches a junction.
-    for (const v of this.vehicles) {
-      if (v.kind === "auto" && v.axis === "h" && (Math.abs(v.x - 19.5) < 0.2 || Math.abs(v.x - 37.5) < 0.2)) {
-        if (Math.hypot(v.x - this.player.x, v.y - this.player.y) < 10) {
-          this.audio.playAutoHorn(nowSec);
-        }
-      }
-    }
-
-    const trafficRes = stepTrafficAndDog(this.vehicles, this.dog, this.player, this.map, dt);
-    if (trafficRes.hitVehicle) {
-      this.camera.shake = this.reducedMotion ? 0 : 10;
-      this.showCue("Clipped by traffic. Back on your feet.", "bad", 1.8);
-    }
-
-    const nearby = findNearbyPlace(this.map, this.player.x, this.player.y);
-    this.activeSimCounter = this.computeActiveSimCounter(nearby);
-    this.quickBtnEl.classList.toggle("hidden", !nearby || !nearby.supportsCodeTrap);
-
-    let holdProgress = 0;
-    if (this.holdingQuick && nearby && nearby.supportsCodeTrap) {
-      this.holdPlace = nearby.id as ActionablePlaceId;
-      this.holdElapsed += dt;
-      holdProgress = this.holdElapsed / 1.0;
-      if (this.holdElapsed >= 1.0) {
-        this.finishQuickCode(nearby.id as ActionablePlaceId);
-      }
-    } else if (this.holdingUse && nearby && nearby.id === this.holdPlace) {
-      const def = getPlaceById(nearby.id, this.map.places);
-      this.holdElapsed += dt;
-      holdProgress = this.holdElapsed / Math.max(0.5, def.holdSeconds);
-      if (this.holdElapsed >= def.holdSeconds) {
-        this.finishPlace(nearby.id as ActionablePlaceId);
-      }
-    } else {
-      this.holdElapsed = 0;
-    }
-
-    for (let i = this.packets.length - 1; i >= 0; i -= 1) {
-      this.packets[i].elapsed += dt;
-      if (this.packets[i].elapsed >= this.packets[i].duration) {
-        this.packets.splice(i, 1);
-      }
-    }
-
-    if (this.bannerTimer > 0) {
-      this.bannerTimer -= dt;
-      if (this.bannerTimer <= 0 && this.activeBanner) {
-        this.activeBanner = "";
-        this.bottomCueEl.textContent = this.run.phoneLocked
-          ? "Phone locked. Cut his remaining routes."
-          : "He has your phone. Cut his route.";
-        this.bottomCueEl.className = "bottom-cue tone-normal";
-      }
-    }
-
-    this.audio.playLowBatteryBeat(this.run.battery, nowSec);
-    this.updateStrip();
-
-    const rect = this.canvas.getBoundingClientRect();
-    stepCamera(
-      this.camera,
-      this.player.x,
-      this.player.y,
-      rect.width,
-      rect.height,
-      dt,
-      this.reducedMotion,
-    );
-    const { ox, oy } = getCameraOffset(this.camera, rect.width, rect.height);
-
-    renderCityScene(
-      this.ctx,
-      rect.width,
-      rect.height,
-      ox,
-      oy,
-      this.map,
-      this.player,
-      this.vehicles,
-      this.dog,
-      this.run,
-      nearby,
-      holdProgress,
-      nowSec,
-      this.packets,
-      this.introHoldRemaining > 0.2 ? "bank" : null,
-      {
-        tileSize: this.camera.tileSize,
+      const { ctx, camera } = this.flat!;
+      const w = this.shell.clientWidth;
+      const h = this.shell.clientHeight;
+      stepCamera(camera, this.player.x, this.player.y, w, h, real, this.reducedMotion);
+      const { ox, oy } = getCameraOffset(camera, w, h);
+      renderCityScene(ctx, w, h, ox, oy, this.map, this.player, this.vehicles, this.dog, this.run, near, 0, this.clock, [], null, {
+        tileSize: camera.tileSize,
         lostAt: this.lostAt,
-        eyeOpenProgress: this.eyeOpenProgress,
-        activeSimCounter: this.activeSimCounter,
-        showFirstTeaHint:
-          !this.teaHintUsed && nearby?.id === "tea_stall" && !this.run.phoneLocked,
-        scarfTrail: this.scarfTrail,
+        eyeOpenProgress: 0,
+        activeSimCounter: this.counterFocus,
+        showFirstTeaHint: false,
+        scarfTrail: [],
         reducedMotion: this.reducedMotion,
-        actionLabel: nearby ? this.getActionLabel(nearby) : null,
-        showQuickCodeHint: Boolean(nearby && nearby.supportsCodeTrap),
+        actionLabel: null,
+        showQuickCodeHint: false,
+      });
+      const at = (x: number, y: number): ScreenPoint => {
+        const px = x * camera.tileSize + ox;
+        const py = y * camera.tileSize + oy;
+        return { x: px, y: py, inside: px > 0 && py > 0 && px < w && py < h };
+      };
+      project = (id) => {
+        const p = this.map.places.find((q) => q.id === id);
+        return p ? at(p.tileX + p.width / 2, p.tileY) : null;
+      };
+      playerAt = at(this.player.x, this.player.y);
+    }
+
+    const prompt = this.view(near);
+    this.useButton.classList.toggle("is-ready", Boolean(prompt?.action));
+    this.quickButton.classList.toggle("is-hidden", !prompt?.quick);
+    this.hud.update(this.run, {
+      dt: real,
+      project,
+      metres: (id) => {
+        const p = this.map.places.find((q) => q.id === id)!;
+        return Math.hypot(p.doorX + 0.5 - this.player.x, p.doorY + 0.5 - this.player.y) * 3;
       },
-    );
+      near: near?.id ?? null,
+      lost: (id) => isPlaceLost(this.run, id),
+      can: (id) => this.worthVisiting(id),
+      prompt,
+      promptAt: playerAt ? { ...playerAt, y: playerAt.y + 58 } : null,
+      player: playerAt,
+      stamina: this.player.stamina,
+      exhausted: this.player.exhausted,
+    });
   }
 }

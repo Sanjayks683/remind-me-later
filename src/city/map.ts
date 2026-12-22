@@ -6,8 +6,6 @@ import {
 } from "../rules/places";
 import type { ActionablePlaceId, ModeId, PlaceId, RushEvent } from "../rules/types";
 
-export const TILE_SIZE = 44;
-
 export type TileKind = "road" | "alley" | "sidewalk" | "building" | "median";
 
 export type BlockRect = {
@@ -36,10 +34,8 @@ export type CityMap = {
 };
 
 function isMainRoad(x: number, y: number): boolean {
-  // Horizontal avenues at y=10..12 and y=20..22 (skipping building footprints below).
   if (y >= 11 && y <= 13) return true;
   if (y >= 27 && y <= 29) return true;
-  // Vertical avenues at x=3..4, x=20..21, x=36..37.
   if (x >= 2 && x <= 4) return true;
   if (x >= 20 && x <= 21) return true;
   if (x >= 38 && x <= 39) return true;
@@ -77,19 +73,14 @@ export function buildCityMap(
     }
   }
 
-  // Stamp non-interactive neighborhood blocks away from doorways and alleys.
+  // Solid blocks between the roads and alleys. Roads stay clear on every side.
   const decorBlocks: BlockRect[] = [
-    { x: 1, y: 1, w: 5, h: 3, kind: "decor" },
-    { x: 15, y: 1, w: 4, h: 3, kind: "decor" },
-    { x: 30, y: 1, w: 6, h: 3, kind: "decor" },
-    { x: 42, y: 1, w: 5, h: 4, kind: "decor" },
-    { x: 42, y: 15, w: 5, h: 4, kind: "decor" },
-    { x: 42, y: 22, w: 5, h: 4, kind: "decor" },
-    { x: 1, y: 15, w: 3, h: 4, kind: "decor" },
-    { x: 23, y: 14, w: 3, h: 2, kind: "decor" },
-    { x: 23, y: 23, w: 4, h: 3, kind: "decor" },
-    { x: 11, y: 23, w: 2, h: 3, kind: "decor" },
-  ];
+    [0, 1, 2, 9], [6, 0, 7, 3], [5, 5, 2, 5], [15, 1, 4, 4], [15, 6, 4, 4],
+    [30, 0, 7, 3], [30, 5, 7, 4], [41, 0, 6, 4], [46, 6, 2, 4],
+    [0, 14, 2, 12], [5, 14, 6, 5], [11, 18, 2, 3], [11, 23, 3, 4], [15, 25, 5, 2],
+    [22, 14, 5, 2], [22, 17, 5, 5], [22, 23, 5, 4], [29, 14, 4, 2], [29, 23, 4, 4],
+    [34, 14, 4, 2], [34, 17, 4, 5], [41, 14, 6, 5], [41, 20, 6, 6],
+  ].map(([x, y, w, h]) => ({ x, y, w, h, kind: "decor" as const }));
 
   // Clear footprints of places first so buildings never collide with decor.
   const overlapsAnyPlace = (bx: number, by: number, bw: number, bh: number): boolean => {
@@ -142,6 +133,10 @@ export function buildCityMap(
   for (let y = 5; y < GRID_ROWS - 2; y += 8) {
     lights.push({ x: 19.6, y: y + 0.5 });
     lights.push({ x: 37.6, y: y + 0.5 });
+  }
+
+  for (let i = lights.length - 1; i >= 0; i -= 1) {
+    if (tiles[Math.floor(lights[i].y) * GRID_COLS + Math.floor(lights[i].x)] === "building") lights.splice(i, 1);
   }
 
   const powerCutRect =
@@ -205,7 +200,10 @@ export function findNearbyPlace(
   let bestDist = 1.95;
   for (const place of map.places) {
     if (place.id === "bus_stop") continue;
-    const dx = px - (place.doorX + 0.5);
+    // The SIM shop has three counters, so its whole front counts as the door.
+    const wide = place.id === "sim_shop" ? place.width / 2 - 0.4 : 0;
+    const middle = wide > 0 ? place.tileX + place.width / 2 : place.doorX + 0.5;
+    const dx = Math.max(0, Math.abs(px - middle) - wide);
     const dy = py - (place.doorY + 0.4);
     const dist = Math.hypot(dx, dy);
     if (dist <= bestDist) {

@@ -2,6 +2,9 @@ import type { SettingCostResult } from "../replay/counterfactual";
 import type { AiTelemetry } from "../thief/client";
 import type { Run, SettingKey, Setup } from "../rules/types";
 import type { GameAudio } from "../sound/audio";
+import { iconMarkup, quietButton, signButton, type IconName } from "../ui/icons";
+import { streetTime } from "../ui/storyClock";
+import { behindTheScenes } from "./pauseOverlay";
 
 export type ReceiptCallbacks = {
   onNextRun: (chosenFix: SettingKey | null) => void;
@@ -28,7 +31,7 @@ function buildReceiptLines(
   costs: SettingCostResult[] | null,
 ): ReceiptLine[] {
   const now = new Date();
-  const stamp = `${String(now.getDate()).padStart(2, "0")}-${String(now.getMonth() + 1).padStart(2, "0")}-${now.getFullYear()}  ${now.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true }).toUpperCase()}`;
+  const stamp = `${String(now.getDate()).padStart(2, "0")}-${String(now.getMonth() + 1).padStart(2, "0")}-${now.getFullYear()}  ${streetTime(run.time)}`;
 
   const lines: ReceiptLine[] = [
     { left: "REMIND ME LATER", tone: "bold" },
@@ -45,6 +48,7 @@ function buildReceiptLines(
     paperCodes: "BACKUP CODES",
   };
 
+  lines.push({ left: skipped.length === 0 ? "EVERYTHING WAS ON" : "WHAT EACH LATER COST YOU" });
   if (skipped.length === 0) {
     lines.push({ left: "ALL SETTINGS", right: "ON", tone: "good" });
   } else {
@@ -55,8 +59,7 @@ function buildReceiptLines(
       const costText = costRow ? costRow.costDisplay.toUpperCase() : "MEASURING";
       lines.push({
         left: `${when}${labels[key]}`,
-        sub: "REMIND ME LATER",
-        right: costText === "0" ? "0" : costText,
+          right: costText === "0" ? "0" : costText,
         tone: costRow && costRow.moneyDelta > 0 ? "bad" : "normal",
       });
     }
@@ -64,19 +67,19 @@ function buildReceiptLines(
 
   lines.push({ left: "--------------------------", tone: "divider" });
   lines.push({
-    left: "CODE SENT TO THIEF",
+    left: "CODES YOU SENT HIM",
     right: `x${run.codesSentToThief}`,
     tone: run.codesSentToThief > 0 ? "bad" : "good",
   });
   const totalPreds = run.predictionsCorrect + run.predictionsWrong;
   if (totalPreds > 0) {
     lines.push({
-      left: "GUESSED YOU RIGHT",
+      left: "HE GUESSED YOUR MOVE",
       right: `${run.predictionsCorrect} OF ${totalPreds}`,
     });
   }
   lines.push({
-    left: "FAMILY LOST",
+    left: "AMMA LOST",
     right: `₹${run.familyLoss.toLocaleString("en-IN")}`,
     tone: run.familyLoss > 0 ? "bad" : "normal",
   });
@@ -94,8 +97,8 @@ function buildReceiptLines(
   lines.push({
     left:
       run.endReason === "locked_out"
-        ? "LOCKED OUT. TORCH & CALC."
-        : "HIS BATTERY DIED.",
+        ? "HE'S LOCKED OUT"
+        : "HIS BATTERY DIED",
   });
 
   return lines;
@@ -172,73 +175,55 @@ function downloadReceiptPng(
   link.click();
 }
 
-function openWalletCardPrint(): void {
-  const win = window.open("", "_blank", "width=520,height=420");
-  if (!win) return;
-  win.document.write(`<!doctype html><html><head><title>Wallet Card</title>
-  <style>
-    body{font-family:"IBM Plex Mono",monospace;padding:24px;color:#1D1A16;background:#fff}
-    .card{border:2px dashed #1D1A16;padding:18px;max-width:360px;margin:0 auto}
-    h1{font-size:18px;margin:0 0 12px}
-    .row{margin:14px 0;font-size:15px}
-    .line{border-bottom:1px solid #1D1A16;height:18px;margin-top:4px}
-    p{font-size:14px;color:#524B42;margin-top:16px}
-  </style></head><body>
-  <div class="card">
-    <h1>IF MY PHONE IS GONE</h1>
-    <div class="row">Family contact<div class="line"></div></div>
-    <div class="row">SIM provider block line<div class="line"></div></div>
-    <div class="row">Bank fraud number<div class="line"></div></div>
-    <div class="row">National fraud helpline: <strong>1930</strong></div>
-    <p>Fill with a pen and keep in your wallet. Do not type private numbers online.</p>
-  </div>
-  <script>window.print();</script></body></html>`);
-  win.document.close();
+const SETTINGS: Record<SettingKey, { name: string; does: string; glyph: IconName }> = {
+  theftProtection: { name: "Theft protection", does: "Lock it from any other phone", glyph: "shield" },
+  simPin: { name: "SIM PIN", does: "Your SIM won't work anywhere else", glyph: "sim" },
+  paperCodes: { name: "Backup codes on paper", does: "Take your email back", glyph: "paper" },
+};
+
+const STAR = '<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="m12 2.6 2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4l-5.9 3.2 1.2-6.5L2.5 9.5l6.6-.9Z"/></svg>';
+
+function barcode(seed: number): string {
+  let bars = "";
+  let x = 0;
+  let s = seed + 11;
+  while (x < 196) {
+    s = (s * 1103515245 + 12345) % 2147483648;
+    const w = 1 + (s % 3);
+    bars += `<rect x="${x}" y="0" width="${w}" height="38"/>`;
+    x += w + 1 + ((s >> 4) % 3);
+  }
+  return `<svg class="barcode" viewBox="0 0 200 38" aria-hidden="true">${bars}</svg>`;
 }
 
 export class ReceiptScene {
-  private root: HTMLElement;
-  private run: Run;
-  private setup: Setup;
-  private telemetry: AiTelemetry;
-  private audio: GameAudio;
-  private callbacks: ReceiptCallbacks;
-  private reducedMotion: boolean;
-  private paperEl!: HTMLElement;
-  private reviewEl!: HTMLElement;
-  private controlsEl!: HTMLElement;
-  private helpLinksEl!: HTMLElement;
-  private telemetryEl!: HTMLElement;
+  private paper!: HTMLElement;
+  private lines!: HTMLElement;
+  private reviewBox!: HTMLElement;
+  private controls!: HTMLElement;
+  private helpLinks!: HTMLElement;
+  private behind!: HTMLElement;
   private costs: SettingCostResult[] | null = null;
   private review: { stars: number; text: string; source: "gemini" | "handwritten" } | null = null;
-  private selectedFix: SettingKey | null = null;
-  private showHelpLinks = false;
+  private chosen: SettingKey | null = null;
+  private touched = false;
   private timers: number[] = [];
+  private printed = false;
   private destroyed = false;
+  private reducedMotion: boolean;
 
   constructor(
-    container: HTMLElement,
-    backdropCanvas: HTMLCanvasElement | null,
-    run: Run,
-    setup: Setup,
-    telemetry: AiTelemetry,
-    audio: GameAudio,
-    callbacks: ReceiptCallbacks,
+    private root: HTMLElement,
+    backdrop: HTMLCanvasElement | null,
+    private run: Run,
+    private setup: Setup,
+    private telemetry: AiTelemetry,
+    private audio: GameAudio,
+    private callbacks: ReceiptCallbacks,
   ) {
-    this.root = container;
-    this.run = run;
-    this.setup = setup;
-    this.telemetry = telemetry;
-    this.audio = audio;
-    this.callbacks = callbacks;
     this.reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-    this.renderShell(backdropCanvas);
-    const lines = buildReceiptLines(run, setup, null);
-    if (this.reducedMotion) {
-      this.renderStaticReceipt(lines);
-    } else {
-      this.animatePrint(lines);
-    }
+    this.build(backdrop);
+    this.print();
   }
 
   public destroy(): void {
@@ -250,119 +235,105 @@ export class ReceiptScene {
   public setCosts(costs: SettingCostResult[]): void {
     if (this.destroyed) return;
     this.costs = costs;
-    const ranked = [...costs].sort(
-      (a, b) => b.moneyDelta - a.moneyDelta || b.emailSavedRateDelta - a.emailSavedRateDelta,
-    );
-    if (!this.selectedFix && ranked.length > 0) {
-      this.selectedFix = ranked[0].setting;
-    }
-    this.renderStaticReceipt(buildReceiptLines(this.run, this.setup, costs));
+    const best = [...costs].sort((a, b) => b.moneyDelta - a.moneyDelta || b.emailSavedRateDelta - a.emailSavedRateDelta)[0];
+    if (!this.touched && best) this.chosen = best.setting;
+    if (this.printed) this.fill(buildReceiptLines(this.run, this.setup, costs));
     this.renderControls();
   }
 
   public setReview(review: { stars: number; text: string; source: "gemini" | "handwritten" }): void {
     if (this.destroyed) return;
     this.review = review;
-    this.reviewEl.innerHTML = "";
-
-    const stars = document.createElement("div");
-    stars.className = "review-stars";
-    stars.textContent = "★".repeat(review.stars) + "☆".repeat(5 - review.stars);
-
-    const text = document.createElement("p");
-    text.className = "review-text";
-    text.textContent = `“${review.text}”`;
-
-    this.reviewEl.append(stars, text);
-    this.updateTelemetry();
+    this.reviewBox.innerHTML = `<div class="review-top"><span>The thief's review</span><span class="stars" role="img" aria-label="${review.stars} out of 5 stars">${[1, 2, 3, 4, 5].map((i) => STAR.replace("<svg", `<svg class="${i <= review.stars ? "is-on" : ""}"`)).join("")}</span></div><p></p>`;
+    this.reviewBox.querySelector("p")!.textContent = review.text;
+    this.refreshBehind();
   }
 
-  private renderShell(backdropCanvas: HTMLCanvasElement | null): void {
+  private refreshBehind(): void {
+    const next = behindTheScenes(this.telemetry);
+    next.open = (this.behind as HTMLDetailsElement).open;
+    this.behind.replaceWith(next);
+    this.behind = next;
+  }
+
+  private build(backdrop: HTMLCanvasElement | null): void {
     this.root.innerHTML = "";
     const screen = document.createElement("div");
-    screen.className = "receipt-screen";
-
-    if (backdropCanvas) {
-      const bgWrap = document.createElement("div");
-      bgWrap.className = "receipt-city-bg";
-      bgWrap.style.backgroundImage = `url(${backdropCanvas.toDataURL("image/png")})`;
-      screen.appendChild(bgWrap);
+    screen.className = "receipt";
+    if (backdrop) {
+      const bg = document.createElement("canvas");
+      bg.className = "receipt-city";
+      bg.width = backdrop.width;
+      bg.height = backdrop.height;
+      bg.getContext("2d")?.drawImage(backdrop, 0, 0);
+      screen.appendChild(bg);
     }
 
     const layout = document.createElement("div");
     layout.className = "receipt-layout";
 
-    const paper = document.createElement("div");
-    paper.className = "receipt-paper";
-    this.paperEl = paper;
+    const printer = document.createElement("div");
+    printer.className = "printer";
+    printer.innerHTML = '<i class="printer-slot"></i>';
+    this.paper = document.createElement("div");
+    this.paper.className = "receipt-paper";
+    this.lines = document.createElement("div");
+    this.paper.appendChild(this.lines);
+    printer.appendChild(this.paper);
 
     const side = document.createElement("div");
     side.className = "receipt-side";
+    const kept = this.run.money >= 36000 && this.run.familyLoss === 0;
+    const verdict = document.createElement("h2");
+    verdict.className = "verdict";
+    verdict.textContent = kept ? "You kept your money" : this.run.money > 0 ? "He got away with some of it" : "He took everything";
 
-    const review = document.createElement("div");
-    review.className = "thief-review";
-    const loading = document.createElement("p");
-    loading.className = "review-text";
-    loading.textContent = "His review is arriving…";
-    review.appendChild(loading);
-    this.reviewEl = review;
+    this.reviewBox = document.createElement("div");
+    this.reviewBox.className = "review";
+    this.reviewBox.innerHTML = '<div class="review-top"><span>The thief is writing a review…</span></div><p></p>';
 
-    const controls = document.createElement("div");
-    controls.className = "receipt-controls";
-    this.controlsEl = controls;
+    this.controls = document.createElement("div");
+    this.controls.className = "receipt-controls";
 
-    const helpLinks = document.createElement("div");
-    helpLinks.className = "real-help-links hidden";
-    const androidLink = document.createElement("a");
-    androidLink.className = "quiet-link";
-    androidLink.href = "https://support.google.com/android/answer/15146908";
-    androidLink.target = "_blank";
-    androidLink.rel = "noreferrer";
-    androidLink.textContent = "Android: Remote Lock ↗";
-    const iphoneLink = document.createElement("a");
-    iphoneLink.className = "quiet-link";
-    iphoneLink.href = "https://support.apple.com/en-us/120340";
-    iphoneLink.target = "_blank";
-    iphoneLink.rel = "noreferrer";
-    iphoneLink.textContent = "iPhone: Stolen Device Protection ↗";
-    helpLinks.append(androidLink, iphoneLink);
-    this.helpLinksEl = helpLinks;
+    this.helpLinks = document.createElement("div");
+    this.helpLinks.className = "help-links";
+    this.helpLinks.hidden = true;
+    for (const [label, href] of [
+      ["Android: Remote Lock", "https://support.google.com/android/answer/15146908"],
+      ["iPhone: Stolen Device Protection", "https://support.apple.com/en-us/120340"],
+    ]) {
+      const link = document.createElement("a");
+      link.href = href;
+      link.target = "_blank";
+      link.rel = "noreferrer";
+      link.innerHTML = `${iconMarkup("shield", 20)}<span></span>${iconMarkup("arrow", 18)}`;
+      link.querySelector("span")!.textContent = label;
+      this.helpLinks.appendChild(link);
+    }
 
-    const details = document.createElement("details");
-    details.className = "behind-scenes";
-    const summary = document.createElement("summary");
-    summary.textContent = "Behind the scenes";
-    const body = document.createElement("div");
-    body.className = "behind-scenes-body";
-    this.telemetryEl = body;
-    details.append(summary, body);
-
-    side.append(review, controls, helpLinks, details);
-    layout.append(paper, side);
+    this.behind = behindTheScenes(this.telemetry);
+    side.append(verdict, this.reviewBox, this.controls, this.helpLinks, this.behind);
+    layout.append(printer, side);
     screen.appendChild(layout);
     this.root.appendChild(screen);
-
     this.renderControls();
-    this.updateTelemetry();
   }
 
-  private lineNode(line: ReceiptLine): HTMLElement {
+  private node(line: ReceiptLine): HTMLElement {
     const row = document.createElement("div");
     row.className = `receipt-line tone-${line.tone ?? "normal"}`;
+    if (line.tone === "divider") return row;
     const main = document.createElement("div");
     main.className = "receipt-row";
-
     const left = document.createElement("span");
     left.textContent = line.left;
     main.appendChild(left);
-
     if (line.right !== undefined) {
       const right = document.createElement("span");
       right.textContent = line.right;
       main.appendChild(right);
     }
     row.appendChild(main);
-
     if (line.sub) {
       const sub = document.createElement("div");
       sub.className = "receipt-sub";
@@ -372,132 +343,84 @@ export class ReceiptScene {
     return row;
   }
 
-  private animatePrint(lines: ReceiptLine[]): void {
-    this.paperEl.innerHTML = "";
-    lines.forEach((line, idx) => {
-      const id = window.setTimeout(() => {
-        if (this.destroyed) return;
-        this.paperEl.appendChild(this.lineNode(line));
-        if (line.tone !== "divider") {
-          this.audio.playReceiptTick();
-        }
-      }, idx * 90);
-      this.timers.push(id);
-    });
+  private fill(lines: ReceiptLine[]): void {
+    this.lines.innerHTML = "";
+    for (const line of lines) this.lines.appendChild(this.node(line));
+    this.lines.insertAdjacentHTML("beforeend", barcode(this.run.seed));
   }
 
-  private renderStaticReceipt(lines: ReceiptLine[]): void {
-    for (const id of this.timers) window.clearTimeout(id);
-    this.timers = [];
-    this.paperEl.innerHTML = "";
-    for (const line of lines) {
-      this.paperEl.appendChild(this.lineNode(line));
+  private print(): void {
+    const lines = buildReceiptLines(this.run, this.setup, this.costs);
+    this.fill(lines);
+    if (this.reducedMotion) {
+      this.printed = true;
+      return;
+    }
+    // The paper is already whole; it feeds out of the slot a line at a time, like a real printer.
+    const steps = lines.length + 2;
+    const place = (i: number) => {
+      this.paper.style.transform = `translateY(${(-100 * (1 - i / steps)).toFixed(2)}%)`;
+    };
+    place(0);
+    for (let i = 1; i <= steps; i += 1) {
+      this.timers.push(
+        window.setTimeout(() => {
+          if (this.destroyed) return;
+          place(i);
+          this.audio.playReceiptTick();
+          if (i === steps) {
+            this.printed = true;
+            if (this.costs) this.fill(buildReceiptLines(this.run, this.setup, this.costs));
+          }
+        }, 250 + i * 90),
+      );
     }
   }
 
   private renderControls(): void {
-    this.controlsEl.innerHTML = "";
-    const skipped: SettingKey[] = (["theftProtection", "simPin", "paperCodes"] as SettingKey[]).filter(
-      (k) => !this.setup[k],
-    );
-    const labels: Record<SettingKey, string> = {
-      theftProtection: "Theft protection",
-      simPin: "SIM PIN",
-      paperCodes: "Backup codes",
-    };
+    this.controls.innerHTML = "";
+    const open = (Object.keys(SETTINGS) as SettingKey[]).filter((k) => !this.setup[k]);
+    const story = this.run.mode === "seven_nights";
+    const more = story && this.run.night < 7;
 
-    if (this.run.mode === "seven_nights" && this.run.night < 7 && skipped.length > 0) {
-      if (!this.selectedFix || this.setup[this.selectedFix]) {
-        this.selectedFix = skipped[0];
-      }
-      const pickerLabel = document.createElement("div");
-      pickerLabel.className = "picker-label";
-      pickerLabel.textContent = "Turn on one setting:";
-      this.controlsEl.appendChild(pickerLabel);
-
-      const picker = document.createElement("div");
-      picker.className = "fix-picker";
-      for (const key of skipped) {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = `fix-chip${this.selectedFix === key ? " is-selected" : ""}`;
-        chip.textContent = labels[key];
-        chip.addEventListener("click", () => {
-          this.selectedFix = key;
+    if (more && open.length > 0) {
+      if (!this.chosen || this.setup[this.chosen]) this.chosen = open[0];
+      const group = document.createElement("fieldset");
+      group.className = "switches";
+      group.innerHTML = "<legend>Turn on one before tomorrow</legend>";
+      for (const key of open) {
+        const s = SETTINGS[key];
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = `switch${this.chosen === key ? " is-on" : ""}`;
+        b.setAttribute("role", "radio");
+        b.setAttribute("aria-checked", String(this.chosen === key));
+        b.innerHTML = `${iconMarkup(s.glyph, 26)}<span><b></b><small></small></span><svg class="toggle" viewBox="0 0 48 28" width="48" height="28" aria-hidden="true"><rect x="1.5" y="1.5" width="45" height="25" rx="12.5"/><circle cx="14" cy="14" r="9"/></svg>`;
+        b.querySelector("b")!.textContent = s.name;
+        b.querySelector("small")!.textContent = s.does;
+        b.addEventListener("click", () => {
+          this.touched = true;
+          this.chosen = key;
+          this.audio.playTap();
           this.renderControls();
         });
-        picker.appendChild(chip);
+        group.appendChild(b);
       }
-      this.controlsEl.appendChild(picker);
+      this.controls.appendChild(group);
     }
 
-    const cta = document.createElement("button");
-    cta.type = "button";
-    cta.className = "btn-primary receipt-cta";
-    if (this.run.mode === "seven_nights") {
-      cta.textContent = this.run.night < 7 ? `Start night ${this.run.night + 1}` : "Replay night 7";
-    } else if (this.run.mode === "he_remembers") {
-      cta.textContent = "Survive next night";
-    } else {
-      cta.textContent = "Run Rush Hour again";
-    }
-    cta.addEventListener("click", () => this.callbacks.onNextRun(this.selectedFix));
-    this.controlsEl.appendChild(cta);
+    const label = story ? (more ? `Start night ${this.run.night + 1}` : "Try night 7 again") : this.run.mode === "he_remembers" ? "Face him again" : "Run Rush Hour again";
+    this.controls.appendChild(signButton(label, story && more ? "moon" : "restart", () => this.callbacks.onNextRun(more ? this.chosen : null)));
 
-    const quietRow = document.createElement("div");
-    quietRow.className = "receipt-quiet-row";
-
-    const realBtn = document.createElement("button");
-    realBtn.type = "button";
-    realBtn.className = "quiet-link";
-    realBtn.textContent = "Turn it on for real";
-    realBtn.addEventListener("click", () => {
-      this.showHelpLinks = !this.showHelpLinks;
-      this.helpLinksEl.classList.toggle("hidden", !this.showHelpLinks);
-    });
-
-    const saveBtn = document.createElement("button");
-    saveBtn.type = "button";
-    saveBtn.className = "quiet-link";
-    saveBtn.textContent = "Save receipt";
-    saveBtn.addEventListener("click", () => {
-      downloadReceiptPng(buildReceiptLines(this.run, this.setup, this.costs), this.review);
-    });
-
-    const walletBtn = document.createElement("button");
-    walletBtn.type = "button";
-    walletBtn.className = "quiet-link";
-    walletBtn.textContent = "Wallet card";
-    walletBtn.addEventListener("click", openWalletCardPrint);
-
-    const busBtn = document.createElement("button");
-    busBtn.type = "button";
-    busBtn.className = "quiet-link";
-    busBtn.textContent = "Back to the bus";
-    busBtn.addEventListener("click", this.callbacks.onBackToBus);
-
-    quietRow.append(realBtn, saveBtn, walletBtn, busBtn);
-    this.controlsEl.appendChild(quietRow);
-  }
-
-  private updateTelemetry(): void {
-    const avgMs =
-      this.telemetry.decisionCalls > 0
-        ? Math.round(this.telemetry.totalLatencyMs / this.telemetry.decisionCalls)
-        : 0;
-    this.telemetryEl.innerHTML = "";
-    const rows = [
-      `Decision calls: ${this.telemetry.decisionCalls} (${this.telemetry.geminiDecisions} live, ${this.telemetry.localFallbacks} local)`,
-      `Average latency: ${avgMs} ms`,
-      `Opening: ${this.telemetry.openingSource} · Review: ${this.telemetry.reviewSource}`,
-    ];
-    if (this.telemetry.lastFallbackReason) {
-      rows.push(`Last fallback: ${this.telemetry.lastFallbackReason}`);
-    }
-    for (const row of rows) {
-      const div = document.createElement("div");
-      div.textContent = row;
-      this.telemetryEl.appendChild(div);
-    }
+    const quiet = document.createElement("div");
+    quiet.className = "receipt-quiet";
+    quiet.append(
+      quietButton("Turn it on for real", "shield", () => {
+        this.helpLinks.hidden = !this.helpLinks.hidden;
+      }),
+      quietButton("Save receipt", "save", () => downloadReceiptPng(buildReceiptLines(this.run, this.setup, this.costs), this.review)),
+      quietButton("Back to the bus", "bus", () => this.callbacks.onBackToBus()),
+    );
+    this.controls.appendChild(quiet);
   }
 }

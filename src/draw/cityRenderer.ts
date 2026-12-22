@@ -564,7 +564,7 @@ export function renderCityScene(
   for (const v of vehicles) {
     ctx.save();
     ctx.translate(v.x * tileSize, v.y * tileSize);
-    const angle = v.axis === "h" ? (v.vx > 0 ? 0 : Math.PI) : v.vy > 0 ? Math.PI / 2 : -Math.PI / 2;
+    const angle = v.axis === "h" ? (v.dir > 0 ? 0 : Math.PI) : v.dir > 0 ? Math.PI / 2 : -Math.PI / 2;
     ctx.rotate(angle);
     const lw = v.length * tileSize;
     const ww = v.width * tileSize;

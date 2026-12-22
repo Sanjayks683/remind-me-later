@@ -168,7 +168,6 @@ export function getPlacesForMode(mode: ModeId, seed: number): PlaceDef[] {
     "bank",
     "cyber_cafe",
     "home",
-    "veg_cart",
     "helpline",
   ];
   const slots = swappable.map((id) => {
@@ -197,9 +196,11 @@ export function getPlacesForMode(mode: ModeId, seed: number): PlaceDef[] {
   return BASE_PLACES.map((p) => {
     const slot = slotById.get(p.id);
     if (!slot) return { ...p };
+    // The cart keeps its spot, and a wide shop moves left rather than sit on the road at x=38.
+    const overhang = slot.tileX < 38 ? Math.max(0, slot.tileX + p.width - 38) : 0;
     return {
       ...p,
-      tileX: slot.tileX,
+      tileX: slot.tileX - overhang,
       tileY: slot.tileY,
       doorX: slot.doorX,
       doorY: slot.doorY,

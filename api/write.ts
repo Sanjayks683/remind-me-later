@@ -88,6 +88,14 @@ async function generateWithFallback(apiKey: string, prompt: string): Promise<{ t
   throw lastErr ?? new Error("Writer model returned no output");
 }
 
+/** Models overshoot length limits, so stop at the last full sentence that fits. */
+export function wholeSentences(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const cut = text.slice(0, limit);
+  const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "), /[.!?]$/.test(cut) ? limit - 1 : -1);
+  return end > 40 ? cut.slice(0, end + 1) : `${cut.slice(0, cut.lastIndexOf(" "))}…`;
+}
+
 function validateReviewInput(raw: Record<string, unknown>): ReviewInput | null {
   if (raw.endReason !== "locked_out" && raw.endReason !== "battery_dead") return null;
   if (typeof raw.money !== "number" || !Number.isFinite(raw.money)) return null;
@@ -205,14 +213,29 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
     return;
   }
 
+  const stolen = reviewInput.startingMoney - reviewInput.money + reviewInput.familyLoss;
+  const stars = fallback.stars;
+  const facts = [
+    stolen === 0 ? "I stole no money at all." : `I got away with ${stolen} rupees in total.`,
+    reviewInput.familyLoss > 0 ? `His mother sent me ${reviewInput.familyLoss} rupees of that because she thought I was her child.` : "",
+    reviewInput.phoneLocked ? "The owner locked the phone from someone else's." : "The phone stayed unlocked the whole time.",
+    reviewInput.simBlocked ? "The SIM was blocked." : "",
+    reviewInput.bankFrozen ? "The bank froze the account." : "",
+    reviewInput.familyWarned
+      ? reviewInput.movesCompleted.includes("take_chat")
+        ? `I messaged the mother pretending to be her child, but the real one turned up with the ${reviewInput.item} she had asked for.`
+        : "The mother was warned before I could message her."
+      : "",
+    reviewInput.codesSentToThief > 0 ? `The owner accidentally sent me ${reviewInput.codesSentToThief} security codes.` : "",
+    reviewInput.predictionsCorrect > 2 ? `I guessed where the owner would run ${reviewInput.predictionsCorrect} times.` : "",
+    reviewInput.endReason === "battery_dead" ? "In the end the phone's battery died." : "In the end I was locked out of everything.",
+  ].filter(Boolean);
   const prompt = [
-    "Write a dry, funny 1-star-to-5-star thief review (max 190 chars) of stealing a phone in a game.",
-    `Return ONLY JSON: {"stars": 1-5, "text": "..."}. No markdown. Never mention hacking methods.`,
-    `Facts: end=${reviewInput.endReason}, left=INR ${reviewInput.money}/${reviewInput.startingMoney},`,
-    `familyLoss=INR ${reviewInput.familyLoss}, codesSentToThief=${reviewInput.codesSentToThief},`,
-    `locked=${reviewInput.phoneLocked}, simBlocked=${reviewInput.simBlocked}, bankFrozen=${reviewInput.bankFrozen},`,
-    `ammaWarned=${reviewInput.familyWarned}, proofItem=${reviewInput.item}.`,
-    `1 star if the owner stopped you cleanly; 5 stars if they made it easy.`,
+    "In a game, a thief leaves a review of the phone he stole tonight, as if reviewing a hotel. Dry, understated, funny.",
+    `He gives it ${stars} out of 5 stars, so the tone is ${stars >= 4 ? "delighted" : stars === 2 ? "lukewarm" : "bitterly disappointed"}.`,
+    `Use only these facts and don't contradict or add to them: ${facts.join(" ")}`,
+    "At most 170 characters, in full sentences. First person. Never explain any method. Never write a score or star count.",
+    'Return ONLY JSON: {"text": "..."}. No markdown.',
   ].join(" ");
 
   try {
@@ -221,14 +244,13 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
     if (
       !parsed ||
       typeof parsed.text !== "string" ||
-      typeof parsed.stars !== "number" ||
-      !Number.isFinite(parsed.stars)
+      parsed.text.trim().length < 12
     ) {
       throw new Error("Invalid review JSON");
     }
     res.status(200).json({
-      stars: Math.max(1, Math.min(5, Math.round(parsed.stars))),
-      text: parsed.text.trim().slice(0, 200),
+      stars,
+      text: wholeSentences(parsed.text.trim(), 220),
       source: "gemini",
       model,
     });

@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "A 2D browser game where an AI thief races through your stolen phone while you run across a night city to cut him off.",
+  "description": "A browser game where an AI thief empties your stolen phone while you race across a night city to stop him.",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
@@ -13,10 +13,12 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
-    "@google/genai": "^3.8.0"
+    "@google/genai": "^3.8.0",
+    "three": "^0.188.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
+    "@types/three": "^0.188.0",
     "@vercel/node": "^5.0.0",
     "typescript": "^5.7.2",
     "vite": "^6.0.5",
