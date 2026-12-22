@@ -33,7 +33,7 @@ It plays without any keys, using a local thief. For the live AI, copy `.env.exam
 
 The thief is played by Gemini Decision 2. Each time he needs a move, the server sends what a real thief could see and asks two questions: which of the legal moves he should make, and where you will run next. The model returns a probability for every option.
 
-Those probabilities are part of the game. The cables over the street glow in proportion to them, the corner panel lists the top three, and his actual move is drawn from the same odds, so what you read is what you're up against. An eye opens over the shop he expects you to visit. Go there and he speeds up. Go somewhere else and he loses two seconds.
+Those probabilities are part of the game. The cables over the street glow in proportion to them, the corner panel lists the top three, and his actual move is drawn from the same odds, so what you read is what you're up against. An eye opens over the shop he expects you to visit. Go there and he speeds up. Go somewhere else and he loses two seconds. A guess only ever affects the attack it was made for.
 
 From the second night he also gets your earlier routes. If you always start at the bank, he expects you at the bank. He only guesses places that are on your map.
 
@@ -47,9 +47,11 @@ Rules are ordinary code. The model picks from a fixed list, so it can't cheat. I
 
 The rules follow published advice. Google's Remote Lock needs an active SIM in the phone, so if you block the SIM first, which is most people's instinct, Remote Lock can no longer reach it. A lock only buys time, and it can be used twice in a day. A code you ask for goes to your number, so it helps the thief for as long as he can read your messages.
 
-You win a night by keeping at least ₹36,000 of your ₹48,000 and all of Amma's money.
+India's cyber fraud helpline is 1930. In the game you have 20 seconds after a payment to start reporting it there, and a report that starts in time always finishes if you keep holding.
 
-The receipt lists what was really taken, and which prompts you really put off. If a setting would have helped, it says roughly how much more you'd have kept. That estimate comes from replaying your own evening 300 times, with your actions at the times you took them, once as it was and once with the setting on.
+You win a night by keeping at least ₹36,000 of your ₹48,000 and all of Amma's money. The result still says so if he ended up with your email or chat.
+
+The receipt lists what was really taken, and which prompts you really put off. If a setting would have helped, it says roughly how much more you'd have kept. That estimate comes from replaying your own evening 300 times, with every action starting and finishing when yours did, once as it was and once with the setting on.
 
 ## How it's built
 

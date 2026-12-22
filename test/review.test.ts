@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { firstAnswer, inventsNumbers, wholeSentences } from "../api/write";
+import { contradictsOutcome, firstAnswer, inventsNumbers, wholeSentences } from "../api/write";
 import { pickHandwrittenReview, type ReviewInput } from "../src/replay/fallbacks";
 
 const base: ReviewInput = {
@@ -11,6 +11,8 @@ const base: ReviewInput = {
   phoneLocked: false,
   timesLocked: 0,
   pinGuessed: false,
+  email: "yours",
+  chat: "yours",
   simBlocked: false,
   bankFrozen: false,
   familyWarned: false,
@@ -44,6 +46,22 @@ describe("figures in a live review", () => {
 
   it("rejects figures that never happened", () => {
     for (const text of ["The owner locked me out three times.", "Left with 30,000.", "Locked out thrice."]) expect(inventsNumbers(text, facts)).toBe(true);
+  });
+});
+
+describe("a live review against the result", () => {
+  it("can't say he left with nothing while he holds an account", () => {
+    const text = "Came away with nothing. Dreadful stay.";
+    expect(contradictsOutcome(text, { ...base, email: "his" })).toBe(true);
+    expect(contradictsOutcome(text, { ...base, chat: "his" })).toBe(true);
+    expect(contradictsOutcome(text, base)).toBe(false);
+    expect(contradictsOutcome("There was nothing left to try. I kept the email.", { ...base, email: "his" })).toBe(false);
+  });
+
+  it("can't say he was locked out of a phone that was open, or kept an email that was recovered", () => {
+    expect(contradictsOutcome("Finally locked out of everything.", { ...base, timesLocked: 1 })).toBe(true);
+    expect(contradictsOutcome("I was locked out.", base)).toBe(true);
+    expect(contradictsOutcome("At least I still have the email.", { ...base, email: "safe" })).toBe(true);
   });
 });
 

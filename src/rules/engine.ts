@@ -1,5 +1,5 @@
 import { applyMove, canContinueMove, codesReadable, getLegalMoves, getMoveDuration } from "./moves";
-import { codeRoute, openJobs, recoverablePayment, shopShut, type CodeRoute } from "./advice";
+import { codeRoute, openJobs, paymentBeingReported, recoverablePayment, shopShut, type CodeRoute } from "./advice";
 import { judgeRun } from "./outcome";
 import { pickRushEvent } from "./places";
 import { mulberry32 } from "./rng";
@@ -120,6 +120,8 @@ export function createRun(options: CreateRunOptions): Run {
     visitedPlaces: [],
     routeTaken: [],
     actions: [],
+    hold: null,
+    decisionId: 0,
     activePredictionResolved: false,
     ended: false,
     endReason: null,
@@ -162,7 +164,7 @@ export function buildDecisionPayload(
 }
 
 export function beginTelegraph(run: Run, setup: Setup, decision: ThiefDecision): void {
-  if (run.ended) return;
+  if (run.ended || outOfTime(run)) return;
   const legal = getLegalMoves(run, setup);
   if (legal.length === 0) {
     settle(run, setup);
@@ -198,6 +200,7 @@ export function beginTelegraph(run: Run, setup: Setup, decision: ThiefDecision):
         ? unvisited[0] ?? null
         : null;
 
+  run.decisionId += 1;
   run.thiefPhase = "telegraph";
   // The very first warning on the first night is longer, because the player is still finding their feet.
   const firstEver = run.mode === "seven_nights" && run.night === 1 && !run.log.some((e) => e.kind === "thief_move_started");
@@ -209,26 +212,57 @@ export function beginTelegraph(run: Run, setup: Setup, decision: ThiefDecision):
   run.activePredictionResolved = false;
 }
 
+function outOfTime(run: Run): boolean {
+  return run.battery <= 0 || run.time >= MAX_RUN_SECONDS;
+}
+
+function standDown(run: Run): void {
+  run.thiefPhase = "idle";
+  run.activeMove = null;
+  run.activeMoveRemaining = 0;
+  run.telegraphRemaining = 0;
+  run.ownerPrediction = null;
+}
+
 /**
  * Nothing left for him to do. The run ends unless a payment can still be held, in which case
- * the player keeps playing until that chance is used or gone.
+ * the player keeps playing until that chance is used or gone. A report already under way is
+ * always allowed to finish, even after the battery dies.
  */
 function settle(run: Run, setup: Setup): boolean {
-  if (getLegalMoves(run, setup).length > 0) return false;
-  if (recoverablePayment(run)) {
-    run.thiefPhase = "idle";
-    run.activeMove = null;
-    run.ownerPrediction = null;
+  const dead = outOfTime(run);
+  if (!dead && getLegalMoves(run, setup).length > 0) return false;
+  if (paymentBeingReported(run) || (!dead && recoverablePayment(run))) {
+    standDown(run);
     return true;
   }
-  finishRun(run, "locked_out");
+  finishRun(run, dead ? "battery_dead" : "locked_out");
   return true;
+}
+
+/** The player starts holding at a place. Nothing is credited until performPlaceAction completes it. */
+export function beginHold(run: Run, place: ActionablePlaceId): void {
+  if (run.ended) return;
+  run.hold = {
+    place,
+    startedAt: run.time,
+    decisionId: run.thiefPhase === "idle" ? 0 : run.decisionId,
+    paymentId: place === "helpline" ? recoverablePayment(run)?.id ?? null : null,
+  };
+}
+
+/** The player let go, moved off or was knocked down. If only that report kept the run open, it ends now. */
+export function cancelHold(run: Run, setup: Setup): void {
+  const wasReporting = run.hold !== null && run.hold.paymentId !== null;
+  run.hold = null;
+  if (wasReporting && !run.ended && (outOfTime(run) || run.thiefPhase === "idle")) settle(run, setup);
 }
 
 export function finishRun(run: Run, reason: "locked_out" | "battery_dead"): void {
   if (run.ended) return;
   run.ended = true;
   run.endReason = reason;
+  run.hold = null;
   run.thiefPhase = "idle";
   run.activeMove = null;
   run.activeMoveRemaining = 0;
@@ -264,9 +298,9 @@ export function stepRun(run: Run, setup: Setup, dt: number): StepOutcome {
   const drainRate = run.online ? 0.2 : 0.1;
   run.battery = Math.max(0, run.battery - drainRate * safeDt);
 
-  if (run.battery <= 0 || run.time >= MAX_RUN_SECONDS) {
-    finishRun(run, "battery_dead");
-    outcome.endedNow = true;
+  if (outOfTime(run)) {
+    settle(run, setup);
+    outcome.endedNow = run.ended;
     return outcome;
   }
 
@@ -338,10 +372,7 @@ export function stepRun(run: Run, setup: Setup, dt: number): StepOutcome {
       run.moveProbabilities = {};
       run.thiefPhase = "idle";
 
-      if (run.battery <= 0) {
-        finishRun(run, "battery_dead");
-        outcome.endedNow = true;
-      } else if (settle(run, setup)) {
+      if (settle(run, setup)) {
         outcome.endedNow = run.ended;
       } else {
         outcome.needsDecision = true;
@@ -352,12 +383,14 @@ export function stepRun(run: Run, setup: Setup, dt: number): StepOutcome {
   return outcome;
 }
 
+/** Tests his guess, but only against the attack it was made for, and only once. */
 export function resolvePredictionAtPlace(
   run: Run,
   place: ActionablePlaceId,
-  guess: ActionablePlaceId | null = run.ownerPrediction,
+  decisionId: number = run.decisionId,
 ): "hit" | "miss" | "none" {
-  if (!guess || run.activePredictionResolved || run.thiefPhase === "idle") {
+  const guess = run.ownerPrediction;
+  if (!guess || decisionId !== run.decisionId || run.activePredictionResolved || run.thiefPhase === "idle") {
     return "none";
   }
 
@@ -416,24 +449,25 @@ export type PlaceActionResult = {
   prediction?: "hit" | "miss" | "none";
 };
 
+/** Completes an action. It uses the hold in progress, or counts as an instant one if there is none. */
 export function performPlaceAction(
   run: Run,
   setup: Setup,
   place: ActionablePlaceId,
-  option?: {
-    queueIndex?: number;
-    /** When the player began holding. A payment in time at that moment still counts. */
-    startedAt?: number;
-    /** Where he expected them when they began, so a guess can't change mid-hold. */
-    guess?: ActionablePlaceId | null;
-  },
+  option?: { queueIndex?: number },
 ): PlaceActionResult {
   if (run.ended) {
     return { ok: false, message: "The run has already ended." };
   }
 
-  const prediction = resolvePredictionAtPlace(run, place, option?.guess);
+  if (run.hold?.place !== place) beginHold(run, place);
+  const hold = run.hold!;
+  const reported = paymentBeingReported(run);
+  run.hold = null;
+
+  const prediction = resolvePredictionAtPlace(run, place, hold.decisionId);
   run.actions.push({
+    startedAt: hold.startedAt,
     time: run.time,
     kind: "use",
     place,
@@ -587,15 +621,14 @@ export function performPlaceAction(
     }
 
     case "helpline": {
-      const candidate = recoverablePayment(run, option?.startedAt ?? run.time);
-      if (!candidate) {
+      if (!reported) {
         const msg = "No transfer from the last 20 seconds to hold.";
         run.log.push({ time: run.time, kind: "player_helpline_miss", place, detail: msg });
         return { ok: false, message: msg, prediction };
       }
-      candidate.held = true;
+      reported.held = true;
       const before = run.money;
-      run.money = Math.min(run.startingMoney, Math.max(0, run.money + candidate.amount));
+      run.money = Math.min(run.startingMoney, Math.max(0, run.money + reported.amount));
       const restored = run.money - before;
       run.log.push({
         time: run.time,
@@ -604,6 +637,8 @@ export function performPlaceAction(
         amount: restored,
         detail: `1930 held ₹${restored.toLocaleString("en-IN")}.`,
       });
+      // The money is back within his reach, so he may have moves again. If not, this can end it.
+      settle(run, setup);
       return {
         ok: true,
         message: `1930 placed a hold on ₹${restored.toLocaleString("en-IN")}.`,
@@ -625,7 +660,7 @@ export function triggerCodeTrap(run: Run, setup: Setup, place: ActionablePlaceId
   const route = codeRoute(run, setup);
   const delivered = route === "delivered";
   if (run.ended) return { delivered: false, message: "" };
-  run.actions.push({ time: run.time, kind: "code", place });
+  run.actions.push({ startedAt: run.time, time: run.time, kind: "code", place });
   if (delivered) {
     run.codesSentToThief += 1;
     if (run.thiefPhase === "acting") {

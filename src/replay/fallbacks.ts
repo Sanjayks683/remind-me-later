@@ -1,4 +1,4 @@
-import type { BusItem, BusScenario, MoveId } from "../rules/types";
+import type { BusItem, BusScenario, MoveId, Run } from "../rules/types";
 
 export const HANDWRITTEN_OPENINGS: BusScenario[] = [
   {
@@ -132,6 +132,9 @@ export type ReviewInput = {
   phoneLocked: boolean;
   timesLocked: number;
   pinGuessed: boolean;
+  /** Who controls each account at the end, which a history of moves can't tell. */
+  email: Run["email"];
+  chat: Run["chat"];
   simBlocked: boolean;
   bankFrozen: boolean;
   familyWarned: boolean;
@@ -163,7 +166,9 @@ export function pickHandwrittenReview(
     [input.codesSentToThief > 0, `The owner even sent me the security code${input.codesSentToThief > 1 ? "s" : ""}. Lovely service.`],
     [good && input.bankFrozen, "They froze the account eventually, which felt petty."],
   ];
-  const opening = stolen === 0 ? "Came away with nothing." : good ? `₹${stolen.toLocaleString("en-IN")} in one evening.` : `₹${stolen.toLocaleString("en-IN")} for all that running about.`;
+  const kept = [input.email === "his" ? "the email" : "", input.chat === "his" ? "the chat app" : ""].filter(Boolean).join(" and ");
+  const dry = kept ? `No money at all, though I did keep ${kept}.` : input.movesCompleted.includes("read_messages") ? "No money. I read some very dull messages." : "Came away with nothing.";
+  const opening = stolen === 0 ? dry : good ? `₹${stolen.toLocaleString("en-IN")} in one evening.` : `₹${stolen.toLocaleString("en-IN")} for all that running about.`;
   const closing = stolen === 0 ? "Would not steal again." : good ? "Would steal again." : "I expected more from this area.";
   const said = lines.filter(([true_]) => true_).map(([, text]) => text);
   const first = said.length > 2 ? Math.abs(seed) % (said.length - 1) : 0;

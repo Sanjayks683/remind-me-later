@@ -163,6 +163,8 @@ describe("API validation and fallbacks", () => {
           phoneLocked: true,
           timesLocked: 0,
           pinGuessed: false,
+      email: "yours",
+      chat: "yours",
           simBlocked: true,
           bankFrozen: true,
           familyWarned: true,

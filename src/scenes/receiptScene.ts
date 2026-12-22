@@ -47,10 +47,12 @@ function settingLines(run: Run, setup: Setup, costs: SettingCostResult[] | null)
     const status = prompt?.status === "later" ? "LATER" : prompt?.status === "unanswered" ? "NO ANSWER" : "OFF";
     lines.push({ left: `${prompt && status !== "OFF" ? `${prompt.at} ` : ""}${PRINTED[key]}`, right: status });
   }
-  const measured = costs?.filter((c) => c.moneyDelta > 0 || c.emailSavedRateDelta > 0.05) ?? [];
-  if (!costs) lines.push({ left: "WITH IT ON, YOU'D KEEP", right: "COUNTING" });
-  for (const c of measured) {
-    lines.push({ left: `${PRINTED[c.setting]} ON:`, right: c.moneyDelta > 0 ? `ABOUT ${rupees(c.moneyDelta)} MORE` : "EMAIL KEPT", tone: "good" });
+  // Estimates get their own heading, so they can't be read as something that happened tonight.
+  if (!costs) lines.push(RULE, { left: "WORKING OUT WHAT WOULD HELP" });
+  const useful = costs?.filter((c) => c.moneyDelta > 0 || (run.email === "his" && c.emailSavedRateDelta > 0.05)) ?? [];
+  if (useful.length > 0) lines.push(RULE, { left: "YOU MIGHT HAVE KEPT, WITH:" });
+  for (const c of useful) {
+    lines.push({ left: PRINTED[c.setting], right: c.moneyDelta > 0 ? `~${rupees(c.moneyDelta)} MORE` : "YOUR EMAIL" });
   }
   return lines;
 }
@@ -71,6 +73,8 @@ function buildReceiptLines(run: Run, setup: Setup, costs: SettingCostResult[] | 
   if (held > 0) lines.push({ left: "HELD BY 1930", right: rupees(held), tone: "good" });
   lines.push({ left: "LEFT IN ACCOUNT", right: rupees(run.money), tone: run.money >= 36000 ? "good" : "bad" });
   lines.push({ left: "EMAIL", right: run.email === "his" ? "HIS" : "YOURS", tone: run.email === "his" ? "bad" : "good" });
+  if (run.chat === "his") lines.push({ left: "CHAT", right: "HIS", tone: "bad" });
+  if (run.upi === "his") lines.push({ left: "PAYMENT PIN", right: "HIS", tone: "bad" });
 
   if (run.mode === "seven_nights") lines.push(RULE, ...settingLines(run, setup, costs));
   lines.push(RULE);
@@ -277,7 +281,11 @@ export class ReceiptScene {
     side.className = "receipt-side";
     const verdict = document.createElement("h1");
     verdict.className = "verdict";
-    verdict.textContent = judgeRun(this.run).headline;
+    const result = judgeRun(this.run);
+    verdict.textContent = result.headline;
+    const detail = document.createElement("p");
+    detail.className = "verdict-detail";
+    detail.textContent = result.detail;
     const summary = document.createElement("p");
     summary.className = "verdict-note";
     summary.textContent = this.summary();
@@ -306,7 +314,7 @@ export class ReceiptScene {
     }
 
     this.behind = behindTheScenes(this.telemetry);
-    side.append(verdict, summary, this.reviewBox, this.controls, this.helpLinks, this.behind);
+    side.append(verdict, detail, summary, this.reviewBox, this.controls, this.helpLinks, this.behind);
     layout.append(printer, side);
     screen.appendChild(layout);
     this.root.appendChild(screen);

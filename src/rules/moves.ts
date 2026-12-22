@@ -186,6 +186,7 @@ export function applyMove(run: Run, setup: Setup, move: MoveId): void {
         const loss = Math.min(SEND_MONEY_AMOUNT, run.money);
         run.money = Math.max(0, run.money - loss);
         run.transfers.push({
+          id: run.transfers.length + 1,
           time: run.time,
           amount: loss,
           move: "send_money",
@@ -215,6 +216,7 @@ export function applyMove(run: Run, setup: Setup, move: MoveId): void {
         const loss = Math.min(SHOP_CARD_AMOUNT, run.money);
         run.money = Math.max(0, run.money - loss);
         run.transfers.push({
+          id: run.transfers.length + 1,
           time: run.time,
           amount: loss,
           move: "shop_card",

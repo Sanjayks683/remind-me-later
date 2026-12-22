@@ -84,6 +84,8 @@ export type ScreenPoint = { x: number; y: number; inside: boolean };
 export type PromptView = {
   title: string;
   hint?: string;
+  /** Replaces the hint while something is under way. */
+  status?: string;
   action: string | null;
   seconds: number;
   progress: number;
@@ -106,6 +108,8 @@ export type HudView = {
   advice: string;
   /** Seconds left to report the last payment, or 0. */
   reportIn: number;
+  /** The amount being reported at this moment, or 0. */
+  reporting: number;
   busy: boolean;
   over: boolean;
   cornered: boolean;
@@ -222,7 +226,11 @@ export class Hud {
 
     this.help = el("div", "hud-help", this.root);
     this.help.innerHTML = `<div class="hud-help-keys"><i></i>${keycap("W", 30)}<i></i>${keycap("A", 30)}${keycap("S", 30)}${keycap("D", 30)}</div><span>to run</span>${keycap("Shift", 30)}<span>to sprint, or click where you want to go</span>`;
-    if (window.matchMedia?.("(pointer: coarse)").matches) this.help.innerHTML = "<span>Drag anywhere to move. At a shop, hold the round button.</span>";
+    if (window.matchMedia?.("(pointer: coarse)").matches) {
+      this.help.classList.add("is-touch");
+      this.help.textContent = "Drag to move. Hold at a shop.";
+    }
+    this.root.classList.add("is-learning");
 
     this.card = el("div", "hud-card", this.root);
     const name = el("div", "hud-card-title", this.card);
@@ -236,6 +244,7 @@ export class Hud {
 
   hideHelp(): void {
     this.help.classList.add("is-gone");
+    this.root.classList.remove("is-learning");
   }
 
   /** Shows what his prediction just cost him or you. */
@@ -277,7 +286,9 @@ export class Hud {
       run.thiefPhase === "telegraph" ? placeThreat(run) : run.thiefPhase === "acting" && run.activeMove ? Object.fromEntries(moveTargets(run.activeMove).map((id) => [id, 1])) : {};
     const compact = w < 720;
     const short = h < 520;
-    const top = compact ? 172 : short ? 118 : 104;
+    // While the first tip is up, markers wait below it.
+    const learning = this.root.classList.contains("is-learning");
+    const top = short ? (learning ? 186 : compact ? 172 : 118) : compact ? (learning ? 244 : 172) : 104;
     const side = compact ? 36 : 58;
     const bottom = short ? 96 : compact ? 300 : 152;
     const panel = { right: compact ? 262 : 400, top: h - (short ? 190 : compact ? 282 : 292) };
@@ -360,7 +371,7 @@ export class Hud {
     this.mind.classList.toggle("is-over", view.over);
     if (view.over) return;
     const phase = run.thiefPhase;
-    const key = phase === "telegraph" ? `t${JSON.stringify(run.moveProbabilities)}` : phase === "acting" ? `a${run.activeMove}` : view.cornered ? "cornered" : "idle";
+    const key = phase === "telegraph" ? `t${JSON.stringify(run.moveProbabilities)}` : phase === "acting" ? `a${run.activeMove}` : view.cornered ? `cornered${run.battery <= 0}` : "idle";
     if (key !== this.mindKey) {
       this.mindKey = key;
       this.mindBars = [];
@@ -385,14 +396,15 @@ export class Hud {
         this.mindRows.querySelector(".mind-cost")!.textContent = MOVE_COST[run.activeMove];
       } else {
         this.mind.className = "hud-mind is-looking";
-        this.mindTitle.textContent = view.cornered ? "He's out of moves" : "Looking through your phone";
+        this.mindTitle.textContent = view.cornered ? (run.battery <= 0 ? "Your phone has died" : "He's out of moves") : "Looking through your phone";
         this.mindRows.innerHTML = view.cornered
           ? `<p class="mind-answer">${iconMarkup("arrow", 18)}<span></span></p>`
           : '<div class="mind-dots"><i></i><i></i><i></i></div>';
       }
     }
     const answer = this.mindRows.querySelector(".mind-answer span");
-    const advice = phase === "acting" ? view.advice : view.cornered && view.reportIn > 0 ? `Get your money back at 1930: ${view.reportIn}s left` : "";
+    const report = view.reporting > 0 ? `Reporting ₹${view.reporting.toLocaleString("en-IN")}, keep holding` : view.reportIn > 0 ? `Get your money back at 1930: ${view.reportIn}s left` : "";
+    const advice = phase === "acting" ? view.advice : view.cornered ? report : "";
     if (answer && answer.textContent !== advice) answer.textContent = advice;
     for (const b of this.mindBars) {
       const now = Number(b.bar.dataset.w ?? 0);
@@ -409,6 +421,11 @@ export class Hud {
     }
   }
 
+  private setText(selector: string, text: string): void {
+    const node = this.prompt.querySelector(selector);
+    if (node && node.textContent !== text) node.textContent = text;
+  }
+
   private updatePrompt(view: PromptView, at: ScreenPoint | null): void {
     if (!view || !at) {
       if (this.promptKey !== "") {
@@ -417,23 +434,22 @@ export class Hud {
       }
       return;
     }
-    const key = [view.title, view.action, view.seconds, view.quick ? (view.quick.known ? "k" : "q") : ""].join("|");
+    // Only a change of shape rebuilds it. Words change in place, so a finger or mouse press is never cut off.
+    const key = `${view.action ? "act" : "note"}|${view.quick ? "code" : ""}`;
     if (key !== this.promptKey) {
       this.promptKey = key;
       const hold = (cap: string, cls: string) =>
         `<span class="hold ${cls}"><svg viewBox="0 0 56 56" width="52" height="52" aria-hidden="true"><circle cx="28" cy="28" r="24" class="hold-track"/><circle cx="28" cy="28" r="24" class="hold-arc" transform="rotate(-90 28 28)" stroke-dasharray="150.8" stroke-dashoffset="150.8"/></svg>${keycap(cap, 27)}</span>`;
-      this.prompt.innerHTML = `<div class="prompt-main">${view.action ? hold("E", "is-main") : ""}<span class="prompt-copy"><b></b><small></small></span></div>${view.quick ? `<div class="prompt-quick${view.quick.known ? " is-known" : ""}">${hold("Q", "is-quick")}<span class="prompt-copy"><b></b><small></small></span></div>` : ""}`;
-      const [mainTitle, mainNote] = this.prompt.querySelectorAll(".prompt-main b, .prompt-main small");
-      mainTitle.textContent = view.action ?? view.title;
-      mainNote.textContent = view.action ? `${view.hint ?? view.title}, hold ${view.seconds}s` : "";
-      if (view.quick) {
-        const [quickTitle, quickNote] = this.prompt.querySelectorAll(".prompt-quick b, .prompt-quick small");
-        quickTitle.textContent = "Send a code to my number";
-        quickNote.textContent = view.quick.known ? "It goes to him, not you" : "Quicker, hold 1s";
-      }
+      this.prompt.innerHTML = `<div class="prompt-main">${view.action ? hold("E", "is-main") : ""}<span class="prompt-copy"><b></b><small></small></span></div>${view.quick ? `<div class="prompt-quick">${hold("Q", "is-quick")}<span class="prompt-copy"><b>Send a code to my number</b><small></small></span></div>` : ""}`;
       this.promptRing = this.prompt.querySelector(".is-main .hold-arc");
       this.quickRing = this.prompt.querySelector(".is-quick .hold-arc");
       this.prompt.classList.remove("is-hidden");
+    }
+    this.setText(".prompt-main b", view.action ?? view.title);
+    this.setText(".prompt-main small", view.action ? view.status ?? `${view.hint ?? view.title}, hold ${view.seconds}s` : "");
+    if (view.quick) {
+      this.setText(".prompt-quick small", view.quick.known ? "It goes to him, not you" : "Quicker, hold 1s");
+      this.prompt.querySelector(".prompt-quick")!.classList.toggle("is-known", view.quick.known);
     }
     if (this.promptRing) this.promptRing.style.strokeDashoffset = `${150.8 * (1 - Math.min(1, view.progress))}`;
     if (this.quickRing && view.quick) this.quickRing.style.strokeDashoffset = `${150.8 * (1 - Math.min(1, view.quick.progress))}`;

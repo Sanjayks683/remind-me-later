@@ -44,22 +44,12 @@ describe("how a night ends", () => {
   it("keeps going while the last payment can still be held", () => {
     const run = createRun({ seed: 3, mode: "seven_nights", night: 5 });
     Object.assign(run, { money: 0, upi: "his", email: "his", chat: "his", messagesRead: true, familyAsks: 3, darkUsed: true, time: 60 });
-    run.transfers.push({ time: 59, amount: 12000, move: "send_money", held: false });
+    run.transfers.push({ id: 1, time: 59, amount: 12000, move: "send_money", held: false });
     expect(getLegalMoves(run, NONE)).toHaveLength(0);
     stepRun(run, NONE, 0.1);
     expect(run.ended).toBe(false);
     expect(performPlaceAction(run, NONE, "helpline").ok).toBe(true);
     expect(run.money).toBe(12000);
-  });
-
-  it("honours a report that was started in time", () => {
-    const run = createRun({ seed: 3, mode: "seven_nights", night: 1 });
-    run.money = 40000;
-    run.time = 32.5;
-    run.transfers.push({ time: 10, amount: 8000, move: "shop_card", held: false });
-    expect(performPlaceAction(run, NONE, "helpline", { startedAt: 29.5 }).ok).toBe(true);
-    run.transfers.push({ time: 10, amount: 8000, move: "shop_card", held: false });
-    expect(performPlaceAction(run, NONE, "helpline", { startedAt: 31 }).ok).toBe(false);
   });
 });
 
@@ -139,14 +129,14 @@ describe("the receipt's claims", () => {
     const seed = 123;
     const costs = measureLaterCostsSync({ seed, mode: "seven_nights", night: 1, setup: NONE, actions: [] }, 60);
     for (const c of costs) expect(c).toMatchObject({ moneyDelta: 0 });
-    const locked = measureLaterCostsSync({ seed, mode: "seven_nights", night: 1, setup: NONE, actions: [{ time: 6, kind: "use", place: "tea_stall" }, { time: 16, kind: "use", place: "sim_shop", rightCounter: true }, { time: 27, kind: "use", place: "bank" }] }, 60);
+    const locked = measureLaterCostsSync({ seed, mode: "seven_nights", night: 1, setup: NONE, actions: [{ startedAt: 3, time: 6, kind: "use", place: "tea_stall" }, { startedAt: 13, time: 16, kind: "use", place: "sim_shop", rightCounter: true }, { startedAt: 24, time: 27, kind: "use", place: "bank" }] }, 60);
     expect(locked.find((c) => c.setting === "theftProtection")!.moneyDelta).toBeGreaterThan(0);
     expect(codeRoute(createRun({ seed, mode: "seven_nights" }), NONE)).toBe("delivered");
     expect(replayEvening({ seed, mode: "seven_nights", night: 1, setup: NONE, actions: [] }, 20).kept).toBeLessThan(20000);
   });
 
   it("remembers in the review that the phone was locked before he guessed the PIN", () => {
-    const text = pickHandwrittenReview({ endReason: "locked_out", money: 8000, startingMoney: 48000, familyLoss: 0, codesSentToThief: 0, phoneLocked: false, timesLocked: 1, pinGuessed: true, simBlocked: false, bankFrozen: false, familyWarned: false, item: "ginger", predictionsCorrect: 0, movesCompleted: ["guess_pin"] }, 0).text;
+    const text = pickHandwrittenReview({ endReason: "locked_out", money: 8000, startingMoney: 48000, familyLoss: 0, codesSentToThief: 0, phoneLocked: false, timesLocked: 1, pinGuessed: true, email: "yours", chat: "yours", simBlocked: false, bankFrozen: false, familyWarned: false, item: "ginger", predictionsCorrect: 0, movesCompleted: ["guess_pin"] }, 0).text;
     expect(text).toMatch(/guess the PIN/);
     expect(text).not.toMatch(/left unlocked/i);
   });

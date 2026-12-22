@@ -69,6 +69,8 @@ export type PromptDecision = {
 
 /** Every action with its time, so a run can be replayed exactly as it was played. */
 export type PlayerAction = {
+  /** When the player began holding, and when the action completed. */
+  startedAt: number;
   time: number;
   kind: "use" | "code";
   place: ActionablePlaceId;
@@ -121,10 +123,24 @@ export type GameEvent = {
 };
 
 export type TransferRecord = {
+  id: number;
   time: number;
   amount: number;
   move: "send_money" | "shop_card";
   held: boolean;
+};
+
+/**
+ * An action the player is holding down. It remembers what was true when it began, so nothing that
+ * changes meanwhile can swap the payment being reported or the guess being tested.
+ */
+export type Hold = {
+  place: ActionablePlaceId;
+  startedAt: number;
+  /** The thief's decision whose guess was showing, or 0 if none was. */
+  decisionId: number;
+  /** The payment being reported at the 1930 booth. */
+  paymentId: number | null;
 };
 
 export type ThiefDecision = {
@@ -184,6 +200,9 @@ export type Run = {
   visitedPlaces: ActionablePlaceId[];
   routeTaken: ActionablePlaceId[];
   actions: PlayerAction[];
+  hold: Hold | null;
+  /** Goes up by one each time he makes up his mind, so a guess belongs to exactly one attack. */
+  decisionId: number;
   activePredictionResolved: boolean;
   ended: boolean;
   endReason: "locked_out" | "battery_dead" | null;

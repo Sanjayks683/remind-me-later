@@ -5,12 +5,12 @@ import { findPath } from "../city/pathing";
 import { createProps, resolveWalls, stepProps, type PropBody } from "../city/physics";
 import { createAlleyDog, createVehicles, getSignal, stepTrafficAndDog, type AlleyDog, type Vehicle } from "../city/traffic";
 import { isPlaceLost, renderCityScene } from "../draw/cityRenderer";
-import { adviceFor, hasJob, recoverablePayment, shopShut } from "../rules/advice";
-import { beginTelegraph, performPlaceAction, stepRun, triggerCodeTrap } from "../rules/engine";
+import { adviceFor, hasJob, paymentBeingReported, recoverablePayment, secondsToReport, shopShut } from "../rules/advice";
+import { beginHold, beginTelegraph, cancelHold, performPlaceAction, stepRun, triggerCodeTrap } from "../rules/engine";
 import { getLegalMoves } from "../rules/moves";
 import { judgeRun } from "../rules/outcome";
 import { getPlaceById, type PlaceDef } from "../rules/places";
-import { HELPLINE_WINDOW_SECONDS, MAX_REMOTE_LOCKS, type ActionablePlaceId, type MoveId, type PlaceId, type Run, type Setup } from "../rules/types";
+import { MAX_REMOTE_LOCKS, type ActionablePlaceId, type MoveId, type PlaceId, type Run, type Setup } from "../rules/types";
 import type { GameAudio } from "../sound/audio";
 import { getStage } from "../stage/shared";
 import type { Packet, Stage } from "../stage/stage";
@@ -65,8 +65,6 @@ export class CityScene {
   private holding: "use" | "quick" | null = null;
   private holdPlace: ActionablePlaceId | null = null;
   private held = 0;
-  private heldFrom = 0;
-  private heldGuess: ActionablePlaceId | null = null;
   private wrongQueue = false;
   private stuck = { x: 0, y: 0, time: 0 };
   private nextPrefetch = 0;
@@ -230,11 +228,20 @@ export class CityScene {
     if (!near || near.id === "bus_stop" || this.ending !== null) return;
     if (kind === "quick" && !this.quickAvailable(near)) return;
     if (kind === "use" && !this.actionFor(near)) return;
+    this.dropHold();
+    if (this.run.ended) return;
     this.holding = kind;
     this.holdPlace = near.id as ActionablePlaceId;
+    if (kind === "use") beginHold(this.run, this.holdPlace);
+  }
+
+  /** Lets go of whatever is being held. Every interruption comes through here, so no report is left hanging. */
+  private dropHold(): void {
+    if (this.holding === null) return;
+    this.holding = null;
     this.held = 0;
-    this.heldFrom = this.run.time;
-    this.heldGuess = this.run.ownerPrediction;
+    cancelHold(this.run, this.setup);
+    if (this.run.ended) this.beginEnding();
   }
 
   /** Lets a reader skip ahead once they've seen the card. */
@@ -243,9 +250,7 @@ export class CityScene {
   }
 
   private stopHold(kind: "use" | "quick"): void {
-    if (this.holding !== kind) return;
-    this.holding = null;
-    this.held = 0;
+    if (this.holding === kind) this.dropHold();
   }
 
   private onKeyDown = (e: KeyboardEvent) => {
@@ -274,7 +279,7 @@ export class CityScene {
 
   private onBlur = () => {
     this.keys.clear();
-    this.holding = null;
+    this.dropHold();
   };
 
   private onPointerDown = (e: PointerEvent) => {
@@ -377,12 +382,16 @@ export class CityScene {
   }
 
   private togglePause(): void {
-    if (this.destroyed || this.run.ended) return;
+    if (this.destroyed || (this.run.ended && !this.paused)) return;
+    if (!this.paused) {
+      // Pausing lets go of the hold, which can be the last thing keeping the night open.
+      this.onBlur();
+      if (this.run.ended) return;
+    }
     this.paused = !this.paused;
     if (this.paused) {
       this.audio.stopCableHum();
       this.audio.duck(true);
-      this.onBlur();
       this.pauseEl = createPauseOverlay(this.audio.isMuted(), this.thief.telemetry, {
         onResume: () => this.togglePause(),
         onRestartNight: () => this.callbacks.onRestartNight(),
@@ -417,17 +426,10 @@ export class CityScene {
     return done || hasJob(id, run, this.setup);
   }
 
-  private secondsLeftToReport(): number {
-    const payment = recoverablePayment(this.run);
-    return payment ? Math.ceil(HELPLINE_WINDOW_SECONDS - (this.run.time - payment.time)) : 0;
-  }
-
   private actionFor(place: PlaceDef): string | null {
     const run = this.run;
     if (place.id === "bus_stop") return null;
-    // A report that was started in time may finish after the window closes.
-    const finishing = place.id === "helpline" && this.holding === "use" && recoverablePayment(run, this.heldFrom);
-    if (!finishing && place.id !== "veg_cart" && !hasJob(place.id, run, this.setup)) return null;
+    if (place.id !== "veg_cart" && !hasJob(place.id, run, this.setup)) return null;
     switch (place.id) {
       case "tea_stall":
         return "Lock your phone";
@@ -442,7 +444,7 @@ export class CityScene {
       case "home":
         return "Warn Amma";
       case "helpline": {
-        const payment = recoverablePayment(run, finishing ? this.heldFrom : run.time);
+        const payment = paymentBeingReported(run) ?? recoverablePayment(run);
         return payment ? `Get ₹${payment.amount.toLocaleString("en-IN")} back` : null;
       }
     }
@@ -474,7 +476,7 @@ export class CityScene {
   }
 
   private hintFor(place: PlaceDef): string | undefined {
-    if (place.id === "helpline") return `${this.secondsLeftToReport()}s left to report it`;
+    if (place.id === "helpline") return `${secondsToReport(this.run)}s left to report it`;
     if (place.id !== "sim_shop") return undefined;
     const met = this.run.mode === "seven_nights" && this.run.night === 1 && !this.wrongQueue;
     return met ? "Is that your last recharge? If so" : `You last recharged ₹${this.run.rechargeAmount}`;
@@ -484,9 +486,11 @@ export class CityScene {
     if (!place || this.ending !== null || this.player.stumbleRemaining > 0) return null;
     const action = this.actionFor(place);
     const shop = place.id === "home" ? "Home" : place.name;
+    const reporting = place.id === "helpline" ? paymentBeingReported(this.run) : null;
     return {
       title: action ? shop : this.idleTitle(place),
       hint: this.hintFor(place),
+      status: reporting ? `Reporting ₹${reporting.amount.toLocaleString("en-IN")}, keep holding` : undefined,
       action,
       seconds: place.holdSeconds,
       progress: this.holding === "use" && this.holdPlace === place.id ? this.held / place.holdSeconds : 0,
@@ -498,7 +502,7 @@ export class CityScene {
 
   private finishUse(id: ActionablePlaceId): void {
     const queueIndex = id === "sim_shop" ? (this.counterFocus ?? this.run.simRechargeIndex) : undefined;
-    const result = performPlaceAction(this.run, this.setup, id, { queueIndex, startedAt: this.heldFrom, guess: this.heldGuess });
+    const result = performPlaceAction(this.run, this.setup, id, { queueIndex });
     if (id === "sim_shop" && !result.ok) this.wrongQueue = true;
     if (result.prediction === "hit" || result.prediction === "miss") this.hud.guess(result.prediction);
     this.holding = null;
@@ -591,8 +595,8 @@ export class CityScene {
       this.audio.playImpact(1);
       this.stage?.shake(1);
       this.stage?.flashHurt(0.5);
-      this.holding = null;
-      this.say("Knocked down. Get up.", "bad", 1.8);
+      this.dropHold();
+      if (this.ending === null) this.say("Knocked down. Get up.", "bad", 1.8);
     }
     if (hit.scatter > 0.8) this.audio.playScatter(Math.min(1, hit.scatter / 6));
     if (hit.honkFrom && Math.hypot(hit.honkFrom.x - this.player.x, hit.honkFrom.y - this.player.y) < 9) this.audio.playAutoHorn(this.clock);
@@ -611,7 +615,10 @@ export class CityScene {
     if (near?.id === "sim_shop") {
       const rel = (this.player.x - near.tileX) / near.width;
       const focus = rel < 0.34 ? 0 : rel > 0.66 ? 2 : 1;
-      if (focus !== this.counterFocus && this.holding === "use") this.held = 0;
+      if (focus !== this.counterFocus && this.holding === "use") {
+        this.held = 0;
+        beginHold(this.run, "sim_shop");
+      }
       this.counterFocus = focus;
     } else this.counterFocus = null;
 
@@ -619,10 +626,7 @@ export class CityScene {
       this.held += dt;
       if (this.holding === "quick" && this.held >= 1) this.finishQuick(near.id as ActionablePlaceId);
       else if (this.holding === "use" && this.held >= getPlaceById(near.id, this.map.places).holdSeconds) this.finishUse(near.id as ActionablePlaceId);
-    } else if (this.holding) {
-      this.holding = null;
-      this.held = 0;
-    }
+    } else this.dropHold();
     return near;
   }
 
@@ -764,10 +768,11 @@ export class CityScene {
       lost: (id) => isPlaceLost(this.run, id),
       can: (id) => this.onMap(id),
       advice: this.run.activeMove ? adviceFor(this.run.activeMove, this.run, this.setup, this.secondsToBank()) : "",
-      reportIn: this.secondsLeftToReport(),
+      reportIn: secondsToReport(this.run),
+      reporting: paymentBeingReported(this.run)?.amount ?? 0,
       busy: this.holding !== null,
       over: this.ending !== null,
-      cornered: getLegalMoves(this.run, this.setup).length === 0,
+      cornered: this.run.battery <= 0 || getLegalMoves(this.run, this.setup).length === 0,
       prompt,
       promptAt: playerAt ? { ...playerAt, y: playerAt.y + 58 } : null,
       player: playerAt,

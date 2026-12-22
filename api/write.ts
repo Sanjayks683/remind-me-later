@@ -130,6 +130,15 @@ export function inventsNumbers(text: string, facts: string): boolean {
   return [...numbersIn(text)].some((n) => n > 1 && !known.has(n));
 }
 
+/** A review can't claim he left with nothing while he holds an account, or was locked out of an open phone. */
+export function contradictsOutcome(text: string, input: Pick<ReviewInput, "email" | "chat" | "phoneLocked" | "timesLocked" | "movesCompleted">): boolean {
+  const holding = input.email === "his" || input.chat === "his" || input.movesCompleted.includes("reset_upi");
+  if (holding && /\bnothing\b(?! (left|else|more))|empty[- ]?handed|out of everything/i.test(text)) return true;
+  if (input.email !== "his" && /\b(still have|kept|keeping)\b[^.]*\bemail\b/i.test(text)) return true;
+  if (!input.phoneLocked && /locked out of (everything|the phone|the device)/i.test(text)) return true;
+  return input.timesLocked === 0 && /\block(ed|ing)? (me |us )?out\b/i.test(text);
+}
+
 /** Models overshoot length limits, so stop at the last full sentence that fits. */
 export function wholeSentences(text: string, limit: number): string {
   if (text.length <= limit) return text;
@@ -146,6 +155,8 @@ function validateReviewInput(raw: Record<string, unknown>): ReviewInput | null {
   if (typeof raw.codesSentToThief !== "number" || !Number.isFinite(raw.codesSentToThief)) return null;
   if (typeof raw.phoneLocked !== "boolean" || typeof raw.pinGuessed !== "boolean") return null;
   if (typeof raw.timesLocked !== "number" || !Number.isFinite(raw.timesLocked)) return null;
+  if (raw.email !== "yours" && raw.email !== "his" && raw.email !== "safe") return null;
+  if (raw.chat !== "yours" && raw.chat !== "his") return null;
   if (typeof raw.simBlocked !== "boolean") return null;
   if (typeof raw.bankFrozen !== "boolean") return null;
   if (typeof raw.familyWarned !== "boolean") return null;
@@ -168,6 +179,8 @@ function validateReviewInput(raw: Record<string, unknown>): ReviewInput | null {
     phoneLocked: raw.phoneLocked,
     timesLocked: Math.max(0, Math.min(2, Math.round(raw.timesLocked))),
     pinGuessed: raw.pinGuessed,
+    email: raw.email,
+    chat: raw.chat,
     simBlocked: raw.simBlocked,
     bankFrozen: raw.bankFrozen,
     familyWarned: raw.familyWarned,
@@ -264,12 +277,15 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
   const stars = fallback.stars;
   const facts = [
     stolen === 0 ? "I stole no money at all." : `I got away with ${stolen} rupees in total.`,
-    reviewInput.familyLoss > 0 ? `His mother sent me ${reviewInput.familyLoss} rupees of that because she thought I was her child.` : "",
+    reviewInput.familyLoss > 0 ? `The owner's mother sent me ${reviewInput.familyLoss} rupees of that because she thought I was her child.` : "",
     reviewInput.timesLocked === 0
       ? "The phone stayed unlocked the whole time."
       : reviewInput.pinGuessed
         ? "The owner locked the phone from someone else's, but I guessed the PIN and got back in."
         : "The owner locked the phone from someone else's.",
+    reviewInput.email === "his" ? "I still have the owner's email." : reviewInput.movesCompleted.includes("take_email") ? "I took the owner's email, but the owner got it back." : "",
+    reviewInput.chat === "his" ? "I still have the owner's chat app." : "",
+    reviewInput.movesCompleted.includes("reset_upi") ? "I reset the owner's payment PIN." : "",
     reviewInput.simBlocked ? "The SIM was blocked." : "",
     reviewInput.bankFrozen ? "The bank froze the account." : "",
     reviewInput.familyWarned
@@ -279,22 +295,26 @@ export default async function handler(req: ApiReq, res: ApiRes): Promise<void> {
       : "",
     reviewInput.codesSentToThief > 0 ? `The owner accidentally sent me ${reviewInput.codesSentToThief} security codes.` : "",
     reviewInput.predictionsCorrect > 2 ? "I kept guessing where the owner would run next." : "",
-    reviewInput.timesLocked > 0 ? `Times the owner locked the phone: ${reviewInput.timesLocked}.` : "",
-    reviewInput.endReason === "battery_dead" ? "In the end the phone's battery died." : reviewInput.money === 0 ? "I stopped because there was nothing left to take." : "In the end I was locked out of everything.",
+    reviewInput.timesLocked === 2 ? "The owner locked the phone twice." : "",
+    reviewInput.endReason === "battery_dead" ? "In the end the phone's battery died." : reviewInput.money === 0 ? "I stopped because there was nothing left to take." : reviewInput.phoneLocked ? "In the end the phone stayed locked." : "In the end I ran out of things to try.",
   ].filter(Boolean);
   const prompt = [
     "In a game, a thief leaves a review of the phone he stole tonight, as if reviewing a hotel. Dry, understated, funny.",
     `He gives it ${stars} out of 5 stars, so the tone is ${stars >= 4 ? "delighted" : stars === 2 ? "lukewarm" : "bitterly disappointed"}.`,
-    `Use only these facts and don't contradict or add to them: ${facts.join(" ")}`,
-    "At most 170 characters, in full sentences. First person. Never explain any method. Never write a score or star count.",
+    "Write like a fussy hotel guest who expects better service. Pick only two of the facts, react to them, and leave the rest out. Never recite them as a report.",
+    'Match this voice but use none of its words: "Charming screen, shame about the management. The bank shut the buffet as I sat down. Would not steal again." or "His mother is a delight. Hosts like this are rare."',
+    `These are the only facts. Never contradict or add to them: ${facts.join(" ")}`,
+    reviewInput.email === "his" || reviewInput.chat === "his" ? "He kept something, so don't write that he left with nothing or empty-handed." : "",
+    reviewInput.phoneLocked ? "" : "Don't write that he was locked out.",
+    "Use no figures except those in the facts. At most 170 characters, in full sentences. First person. Never explain any method. Never write a score or star count.",
     'Return ONLY JSON: {"text": "..."}. No markdown.',
-  ].join(" ");
+  ].filter(Boolean).join(" ");
 
   try {
     const { value, model } = await generateWithFallback(apiKey, prompt, (raw) => {
       const parsed = parseJsonObject(raw);
       const text = typeof parsed?.text === "string" ? parsed.text.trim() : "";
-      if (text.length < 12 || inventsNumbers(text, facts.join(" "))) throw new Error("Unusable review");
+      if (text.length < 12 || /\bstars?\b/i.test(text) || inventsNumbers(text, facts.join(" ")) || contradictsOutcome(text, reviewInput)) throw new Error("Unusable review");
       return wholeSentences(text, 220);
     });
     res.status(200).json({

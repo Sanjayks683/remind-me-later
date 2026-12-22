@@ -1,13 +1,26 @@
 import { codesReadable } from "./moves";
 import { MAX_REMOTE_LOCKS, HELPLINE_WINDOW_SECONDS, type ActionablePlaceId, type MoveId, type Run, type Setup, type TransferRecord } from "./types";
 
-/** The latest payment the 1930 booth could still hold. */
-export function recoverablePayment(run: Run, at = run.time): TransferRecord | null {
+/** The latest payment the 1930 booth could still accept a report for. The limit itself counts. */
+export function recoverablePayment(run: Run): TransferRecord | null {
   for (let i = run.transfers.length - 1; i >= 0; i -= 1) {
     const t = run.transfers[i];
-    if (!t.held && at - t.time <= HELPLINE_WINDOW_SECONDS) return t;
+    const age = run.time - t.time;
+    if (!t.held && age >= 0 && age <= HELPLINE_WINDOW_SECONDS + 1e-6) return t;
   }
   return null;
+}
+
+/** The payment the player is reporting right now. It stays theirs to finish after the window closes. */
+export function paymentBeingReported(run: Run): TransferRecord | null {
+  const id = run.hold?.paymentId;
+  return id == null ? null : run.transfers.find((t) => t.id === id && !t.held) ?? null;
+}
+
+/** The one countdown for reporting a payment. Every clock on screen reads this. */
+export function secondsToReport(run: Run): number {
+  const payment = recoverablePayment(run);
+  return payment ? Math.max(0, Math.ceil(HELPLINE_WINDOW_SECONDS - (run.time - payment.time) - 1e-6)) : 0;
 }
 
 export function shopShut(run: Run): number {
@@ -39,7 +52,7 @@ export function hasJob(id: ActionablePlaceId, run: Run, setup: Setup): boolean {
     case "veg_cart":
       return run.chat === "his" && !run.hasItem && !run.familyWarned;
     case "helpline":
-      return recoverablePayment(run) !== null;
+      return recoverablePayment(run) !== null || paymentBeingReported(run) !== null;
   }
 }
 

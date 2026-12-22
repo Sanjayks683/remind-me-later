@@ -262,6 +262,8 @@ function askForReview(run: Run): Promise<Review> {
       phoneLocked: run.phoneLocked,
       timesLocked: run.locksUsed,
       pinGuessed: movesCompleted.includes("guess_pin"),
+      email: run.email,
+      chat: run.chat,
       simBlocked: run.sim === "blocked",
       bankFrozen: run.bankFrozen,
       familyWarned: run.familyWarned,
