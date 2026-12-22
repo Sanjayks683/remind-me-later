@@ -14,7 +14,7 @@ npm test
 npm run dev
 ```
 
-Open the local URL printed by Vite. The game runs without an API key by falling back to a local weighted thief and handwritten opening and review text. To enable live Gemini responses, copy `.env.example` to `.env` and set `GEMINI_API_KEY`:
+Open the local URL printed by Vite. The game runs with no API key and no paid billing by falling back to a local weighted thief and handwritten opening and review text. To enable live free-tier Gemini responses, copy `.env.example` to `.env` and set a Free Tier `GEMINI_API_KEY` from Google AI Studio:
 
 ```bash
 cp .env.example .env
@@ -26,15 +26,25 @@ On Vercel, set `GEMINI_API_KEY` in the project environment variables. Optional: 
 
 Every day your phone asks you to turn on theft protection, set a SIM PIN, or save backup codes. On the opening bus ride you chat with Amma while those prompts interrupt you, and pressing "Remind me later" feels effortless. There is only time to finish one setup before the phone is snatched unlocked out of your hand.
 
-The twist is that the opening silently records the exact minute you pressed "Later". In the city, blocking the SIM before locking the phone stops Remote Lock from landing because Remote Lock requires a working SIM. Every counter also offers a one-second "Send a code to my number" shortcut that sends the code straight to the thief's stolen phone and speeds up his current move by four seconds.
+The twist is that the opening silently records the exact minute you pressed "Later". In the city, blocking the SIM before locking the phone stops Remote Lock from landing because Remote Lock requires a working SIM. At the SIM shop, bank, and internet café, holding `Q` takes a one-second "Send a code to my number" shortcut that sends the code straight to the thief's stolen phone and speeds up his current move by four seconds.
 
-At the end of every run, a thermal receipt prints each skipped setting with its timestamp and a measured cost computed by replaying your run 300 times in a background Web Worker with and without that setting enabled.
+At the end of every run, a white thermal receipt prints over the dimmed city with each skipped setting, its timestamp, and a measured cost computed by replaying your run 300 times in a background Web Worker with and without that setting enabled.
+
+## Controls
+
+- Move: `WASD`, arrow keys, click, or drag anywhere on the left half of a phone screen (drag further to sprint).
+- Sprint: `Shift` (drains a stamina ring around the player).
+- Use building: hold `E` or `Space` (or the bottom-right `Use` button on touch screens).
+- Quick code shortcut: hold `Q` (or the `Code` button on touch screens) at the SIM shop, bank, or internet café.
+- Pause: `Escape`, switching tabs, or the top-left `Pause` button.
+
+The top 48px status strip shows battery, balance, and four plain words (`Lock`, `SIM`, `Email`, `Family`) that underline in green when secured or strike through in red when taken.
 
 ## Modes and scoring
 
 - **Seven Nights** starts on the bus on Night 1 and skips straight to the snatch on Nights 2 through 7. Any setting you turn on stays on for later nights, while thief speed escalates across `[1.0, 1.0, 1.15, 1.3, 1.5, 1.75, 2.0]`. Mechanics unlock progressively: cables on Night 1, the prediction eye on Night 2, going dark on Night 3, and moving the SIM on Nights 4 through 7.
-- **He Remembers** switches all three protections on and plays endless nights where the thief sees your last five routes and speeds up with your survival streak.
-- **Rush Hour** uses the current date as a seed so every player gets the same shuffled city layout, heavier traffic, and one random street event (a power cut, a brief SIM shop lunch closure, or a wedding procession blocking a main road).
+- **He Remembers** switches all three settings on and plays endless nights where the thief sees your last five routes and speeds up with your survival streak.
+- **Rush Hour** uses the current date as a seed so every player gets the same shuffled city layout, heavier traffic, and one random street event (a power cut, a brief SIM shop lunch closure, or a roadblock on the main avenue).
 
 A run ends when the thief runs out of legal moves ("Locked out") or when the phone battery drops from 24% to 0%. Keeping at least ₹36,000 of the ₹48,000 starting balance with zero family loss counts as surviving a night in `He Remembers`.
 
@@ -43,22 +53,22 @@ A run ends when the thief runs out of legal moves ("Locked out") or when the pho
 ```text
 src/rules/     Pure deterministic state, moves, places, and seeded RNG
 src/thief/     Prefetch client with 1.2s timeout and local weighted fallback
-src/city/      48x32 tile map, movement, stamina, autos, buses, and alley dog
-src/draw/      Canvas 2D streets, signs, probability cables, eye, and packets
-src/scenes/    Bus opening, city HUD, thermal receipt, and mode menu
-src/sound/     Procedural Web Audio cues with mute toggle
+src/city/      48x32 tile map, dynamic camera, movement, traffic, and alley dog
+src/draw/      Canvas 2D painted signs, shutters, cables, eye, and scarf trail
+src/scenes/    Start lock screen, bus ride, city, pause, and dimmed receipt
+src/sound/     Procedural Web Audio cues including auto horns and mute toggle
 src/replay/    Web Worker counterfactual cost simulator and localStorage progress
 api/           Vercel functions for Gemini Decision 2 and the writer model
 ```
 
 All game rules live in `src/rules/` with no rendering or network code. Same seed and same inputs produce the same receipt. The server functions validate every request against strict allow-lists of known moves and places, apply per-IP rate limiting, and never forward free text.
 
-### AI mode and models
+### AI models (free tier only)
 
-- **Thief decisions (`api/decide.ts`)**: Calls `gemini-decision-2` through `@google/genai` (`v1beta`, `ai.decisions.create`) with two closed-ended `choice` questions: `next_move` (only legal moves) and `owner_next` (only unvisited buildings). The model returns calibrated probabilities for every option. Cables glow in proportion to those probabilities for two seconds before the thief commits, and an eye opens over the building he expects you to visit next. Guessing right cuts his remaining move time by 30%; faking him out adds two seconds.
+- **Thief decisions (`api/decide.ts`)**: Calls `gemini-decision-2` through `@google/genai` (`v1beta`, `ai.decisions.create`) with two closed-ended `choice` questions: `next_move` (only legal moves) and `owner_next` (only unvisited buildings). The model returns calibrated probabilities for every option. Cables grow thicker (2px to 9px) and glow in proportion to those probabilities for two seconds before the thief commits, and an eye opens over the building he expects you to visit next. Guessing right cuts his remaining move time by 30%; faking him out adds two seconds.
 - **Single-option guard**: When only one legal move or unvisited place exists, the server resolves it deterministically without calling the model, since `choice` questions require at least two options.
 - **Writer (`api/write.ts`)**: Calls `gemini-4-hydrogen` (with `gemini-3.5-flash-lite` backup) via `ai.interactions.create` twice per run in the background: once to draft the bus messages constrained to fixed item and recharge lists, and once at the end to write the thief's one-to-five star review from structured event counts.
-- **Fallback**: If the API key is missing, a call fails, or a decision exceeds 1.2 seconds, a local weighted thief returns the exact same response shape and the game falls back to twelve handwritten openings and twelve reviews. A collapsed "Behind the scenes" panel under the receipt reports how many decisions used Gemini versus local fallback.
+- **No paid billing required**: All models used are on Google's Free Tier with zero paid-only tools (no search grounding, maps, image, video, or audio APIs). If the API key is missing, hits a free-tier limit, or exceeds 1.2 seconds, a local weighted thief and handwritten lines take over automatically. A closed "Behind the scenes" panel under Pause and the receipt reports live versus fallback counts.
 
 ### Checks and verification
 
@@ -76,7 +86,7 @@ npm run build
 
 - Timing and money amounts are simplified for a two-minute game loop; real carrier, bank, and app recovery steps vary by provider.
 - Counterfactual receipt costs replay your visited route with the local weighted thief rather than calling Gemini 300 times.
-- Gemini API free-tier quotas can be reached during heavy shared traffic, in which case the local thief takes over automatically.
+- Gemini Free Tier quotas can be reached during shared traffic, in which case the local thief takes over automatically.
 - All bank, SIM shop, and contact names are invented. Android and iPhone help links under the receipt point to Google's Remote Lock guide and Apple's Stolen Device Protection guide.
 - In `He Remembers` and `Rush Hour`, progress and past routes are stored only in browser `localStorage`.
 
